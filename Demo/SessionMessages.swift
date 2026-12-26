@@ -1,0 +1,261 @@
+// Copyright (c) 2026 T E Vaughan.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import Foundation
+
+enum SessionText {
+    static func clean(_ text:String,limit:Int = 128) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.prefix(limit).filter {
+            !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)
+                && !$0.properties.isBidiControl
+        })).trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+
+    static func webLink(_ text:String) -> URL? {
+        guard text.utf8.count <= 4096, clean(text,limit:4096) == text,
+              let url = URL(string:text), ["http","https"].contains(url.scheme?.lowercased() ?? ""),
+              url.user == nil, url.password == nil, url.host?.isEmpty == false else { return nil }
+        return url
+    }
+
+    private static let detector = try? NSDataDetector(types:NSTextCheckingResult.CheckingType.link.rawValue)
+
+    static func tappedLink(_ text:String,_ offset:Int) -> String? {
+        guard text.utf8.count <= 4096, offset >= 0, offset < text.utf16.count,
+              clean(text,limit:4096) == text, let detector else { return nil }
+        let range = NSRange(location:0,length:text.utf16.count)
+        for match in detector.matches(in:text,range:range) where NSLocationInRange(offset,match.range) {
+            guard let url = match.url, let valid = webLink(url.absoluteString) else { return nil }
+            return valid.absoluteString
+        }
+        return nil
+    }
+
+    static func clipboard(_ bytes:ArraySlice<UInt8>) -> String? {
+        guard bytes.count <= 350000, let i = bytes.firstIndex(of:59),
+              i == bytes.startIndex || (i == bytes.startIndex+1 && bytes.first == 99),
+              let data = Data(base64Encoded:Data(bytes[(i+1)...])), !data.isEmpty,
+              data.count <= 262144, !data.contains(0) else { return nil }
+        return String(data:data,encoding:.utf8)
+    }
+}
+
+struct RemoteNotice {
+    var id = ""
+    var title = ""
+    var body = ""
+    var occasion = "always"
+    var close = false
+}
+
+struct RemoteNotices {
+    private struct Payload {
+        var data = Data()
+        var tail = Data()
+        mutating func append(_ bytes: ArraySlice<UInt8>, encoded: Bool, limit: Int) -> Bool {
+            if encoded {
+                guard bytes.count <= 4096 else { return false }
+                tail.append(contentsOf:bytes)
+                let count = tail.count - tail.count % 4
+                if count > 0 {
+                    guard let chunk = Data(base64Encoded:tail.prefix(count)) else { return false }
+                    data.append(chunk)
+                    tail = Data(tail.dropFirst(count))
+                }
+            } else {
+                guard bytes.count <= 2048, tail.isEmpty else { return false }
+                data.append(contentsOf:bytes)
+            }
+            return data.count <= limit
+        }
+    }
+
+
+    private struct Partial {
+        var title = Payload(), body = Payload()
+        var occasion = "always"
+    }
+    private var pending = [String:Partial]()
+    mutating func receive(_ code:Int,_ bytes:ArraySlice<UInt8>) -> RemoteNotice? {
+        guard bytes.count <= 16384, let divider = bytes.firstIndex(of:59),
+              let header = String(bytes:bytes[..<divider],encoding:.ascii) else { return nil }
+        let content = bytes[(divider+1)...]
+        if code == 777 {
+            guard header == "notify", let i = content.firstIndex(of:59) else { return nil }
+            return RemoteNotice(title:String(decoding:content[..<i],as:UTF8.self),body:String(decoding:content[(i+1)...],as:UTF8.self))
+        }
+        guard code == 99, header.count <= 2048 else { return nil }
+        var fields = [String:String]()
+        for part in header.split(separator:":") {
+            let pair = part.split(separator:"=",maxSplits:1,omittingEmptySubsequences:false)
+            guard pair.count == 2 else { return nil }
+            fields[String(pair[0])] = String(pair[1])
+        }
+        let id = fields["i"] ?? "", kind = fields["p"] ?? "title"
+        guard id.count <= 128, id.utf8.allSatisfy(token.contains) else { return nil }
+        if kind == "close" {
+            pending[id] = nil
+            return id.isEmpty ? nil : RemoteNotice(id:id,close:true)
+        }
+        guard kind == "title" || kind == "body" else { return nil }
+        var part = pending.removeValue(forKey:id) ?? Partial()
+        if let occasion = fields["o"] { part.occasion = occasion }
+        let encoded = fields["e"] == "1"
+        if kind == "title" {
+            guard part.title.append(content,encoded:encoded,limit:4096) else { return nil }
+        } else {
+            guard part.body.append(content,encoded:encoded,limit:16384) else { return nil }
+        }
+        if fields["d"] == "0" {
+            if pending.count < 16 { pending[id] = part }
+            return nil
+        }
+        guard part.title.tail.isEmpty, part.body.tail.isEmpty,
+              let title = String(data:part.title.data,encoding:.utf8),
+              let body = String(data:part.body.data,encoding:.utf8) else { return nil }
+        return RemoteNotice(id:id,title:title,body:body,occasion:part.occasion)
+    }
+}
+
+private func decoded(_ value: String, padded: Bool = true) -> Data? {
+    var input = value
+    if !padded { input += String(repeating:"=", count:(4-input.utf8.count%4)%4) }
+    guard let data = Data(base64Encoded:input), data.base64EncodedString() == input else { return nil }
+    return data
+}
+
+private let token = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-".utf8)
+
+struct ProgramStatus {
+    private struct Record {
+        let id, state, app, title, message, kind, progress: String
+    }
+    private var records: [Record] = []
+    static let capabilities = "?:states=idle,working,done,blocked,error:kinds=permission,question,auth"
+
+    mutating func prompt() { records.removeAll { ["working","blocked"].contains($0.state) } }
+
+    mutating func receive(_ text: String) {
+        // Reserve the OSC introducer, selector, separator and two-byte ST.
+        guard text.utf8.count <= 4096-9 else { return }
+        var values: [String:String] = [:]
+        for pair in text.split(separator:":") {
+            guard let i = pair.firstIndex(of:"=") else { continue }
+            let key = pair[..<i], value = pair[pair.index(after:i)...]
+            guard key.utf8.count <= 16 else { return }
+            switch key {
+            case "id":
+                let parts = value.split(separator:"/",omittingEmptySubsequences:false)
+                guard value.utf8.count <= 128, parts.count <= 8,
+                      parts.allSatisfy({ (1...32).contains($0.utf8.count) && $0.utf8.allSatisfy(token.contains) }) else { return }
+            case "app" where value.utf8.count > 32, "msg" where value.utf8.count > 2732,
+                 "title" where value.utf8.count > 256: return
+            default: break
+            }
+            if value.utf8.allSatisfy({ token.contains($0) || [44,47,61].contains($0) }) {
+                values[String(key)] = String(value)
+            }
+        }
+        guard let state = values["state"], ["working","blocked","idle","done","error","clear"].contains(state) else { return }
+        let id = values["id"] ?? ""
+        func label(_ key: String, limit: Int) -> String? {
+            guard let raw = values[key] else { return "" }
+            guard raw.utf8.count <= (limit+2)/3*4, let bytes = decoded(raw,padded:false), bytes.count <= limit,
+                  let string = String(data:bytes,encoding:.utf8),
+                  !string.unicodeScalars.contains(where:{ CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }) else { return nil }
+            return string
+        }
+        guard let title = label("title",limit:192), let message = label("msg",limit:2048) else { return }
+        records.removeAll { $0.id == id || (state == "clear" && (id.isEmpty || $0.id.hasPrefix(id+"/"))) }
+        guard state != "clear" else { return }
+        let app = values["app"] ?? "", kind = values["kind"] ?? ""
+        var progress = ""
+        if ["working","blocked"].contains(state), let raw = values["progress"], raw.allSatisfy(\.isNumber),
+           let n = Int(raw), n <= 100 { progress = "\(n)%" }
+        records.append(Record(id:id,state:state,
+            app:app.utf8.allSatisfy(token.contains) ? app : "",
+            title:title,message:message,
+            kind:state == "blocked" && ["permission","question","auth"].contains(kind) ? kind : "",progress:progress))
+        if records.count > 64 { records.removeFirst() }
+    }
+
+    var summary: String? {
+        let icons = ["blocked":"?","error":"✗","working":"◷","done":"✓","idle":"○"]
+        for state in ["blocked","error","working","done","idle"] {
+            guard let r = records.last(where: { $0.state == state }) else { continue }
+            let parent = records.filter { !$0.app.isEmpty && ($0.id.isEmpty || r.id.hasPrefix($0.id+"/")) }
+                .max { $0.id.count < $1.id.count }
+            let app = r.app.isEmpty ? parent?.app ?? "" : r.app
+            let detail = [app,r.title,r.message].filter { !$0.isEmpty }.joined(separator:" · ")
+            return [icons[state]!,r.kind,r.progress,String((detail.isEmpty ? r.id : detail).prefix(80))]
+                .filter { !$0.isEmpty }.joined(separator:" ")
+        }
+        return nil
+    }
+}
+
+
+// OSC 5522 is write-only. Assemble a bounded UTF-8 text offer before committing.
+struct RemoteClipboard {
+    private var pendingID:String?
+    private var payload = ""
+    mutating func receive(_ bytes:ArraySlice<UInt8>,allowed:Bool) -> (reply:String?,text:String?) {
+        // Only a valid start or continuation may retain an unfinished write.
+        var retainWrite = false
+        defer { if !retainWrite { self = Self() } }
+        guard bytes.count <= 16384, let raw = String(bytes:bytes,encoding:.ascii) else {
+            return (nil,nil)
+        }
+        let parts = raw.split(separator:";",maxSplits:1,omittingEmptySubsequences:false)
+        guard let header = parts.first else { return (nil,nil) }
+        var info = [String:String]()
+        for pair in header.split(separator:":") {
+            guard let i = pair.firstIndex(of:"="), i != pair.startIndex else { return (nil,nil) }
+            let key = String(pair[..<i])
+            guard info[key] == nil else { return (nil,nil) }
+            info[key] = String(pair[pair.index(after:i)...])
+        }
+        let id = info["id"] ?? ""
+        guard info["status"] == nil, id.utf8.count <= 256, id.utf8.allSatisfy(token.contains) else { return (nil,nil) }
+        let data = parts.count == 2 ? String(parts[1]) : ""
+        let kind = info["type"]
+        if kind == "read" { return ("type=read:status=EPERM" + (id.isEmpty ? "" : ":id="+id),nil) }
+        if kind == "write" {
+            pendingID = id
+            payload = ""
+        }
+        guard let current = pendingID else { return (nil,nil) }
+        let suffix = current.isEmpty ? "" : ":id="+current
+        let status:String
+        var result:String?
+        if !allowed { status = "EPERM" }
+        else if info["loc"] == "primary" { status = "ENOSYS" }
+        else if kind == "write" && data.isEmpty { retainWrite = true; return (nil,nil) }
+        else if kind != "wdata" || (!id.isEmpty && current != id) { status = "EINVAL" }
+        else if info["mime"] == nil && data.isEmpty {
+            result = SessionText.clipboard(Array(("c;" + payload).utf8)[...])
+            status = result == nil ? "EINVAL" : "DONE"
+        } else if info["mime"] == "dGV4dC9wbGFpbg==" {
+            if payload.utf8.count + data.utf8.count <= 349528 {
+                retainWrite = true
+                payload += data
+                return (nil,nil)
+            }
+            status = "EFBIG"
+        } else { status = "ENOSYS" }
+        return ("type=write:status="+status+suffix,result)
+    }
+}
+
+struct LogoPresses {
+    private var first = 0.0, last = 0.0
+    private var count = 0
+    mutating func tap(at time:Double) -> Bool {
+        if count == 0 || time-last > 0.6 || time-first > 2 { first = time; count = 0 }
+        last = time
+        count += 1
+        guard count == 6 else { return false }
+        count = 0
+        return true
+    }
+}

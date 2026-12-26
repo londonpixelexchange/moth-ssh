@@ -1,0 +1,65 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "srgb:0.09804,0.09804,0.10588,1.00000"
+      }
+    },
+    {
+      "appearance": "tinted",
+      "value": "automatic"
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name-specializations": [
+            {
+              "value": "moth-mono.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "moth-mono.png"
+            },
+            {
+              "appearance": "tinted",
+              "value": "moth-mono.png"
+            }
+          ],
+          "name": "Moth painting",
+          "fill": {
+            "linear-gradient": [
+              "srgb:0.19608,1.00000,0.80000,1.00000",
+              "srgb:0.15686,0.25882,1.00000,1.00000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.5,
+                "y": 0.22
+              },
+              "stop": {
+                "x": 0.5,
+                "y": 0.75
+              }
+            }
+          }
+        }
+      ],
+      "name": "Moth",
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

@@ -1,0 +1,1106 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "NSLocalNetworkUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اتصل بخوادم الطرفية على شبكتك المحلية."
+          }
+        },
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecta’t a servidors de terminal de la teva xarxa local."
+          }
+        },
+        "cs": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Připojujte se k terminálovým serverům v místní síti."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opret forbindelse til terminalservere på dit lokale netværk."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbinde dich mit Terminalservern in deinem lokalen Netzwerk."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Συνδεθείτε σε διακομιστές τερματικού στο τοπικό σας δίκτυο."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to terminal servers on your local network."
+          }
+        },
+        "en-AU": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to terminal servers on your local network."
+          }
+        },
+        "en-CA": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to terminal servers on your local network."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to terminal servers on your local network."
+          }
+        },
+        "en-IN": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to terminal servers on your local network."
+          }
+        },
+        "en-PH": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to terminal servers on your local network."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to terminal servers on your local network."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conéctate a servidores de terminal de tu red local."
+          }
+        },
+        "es-419": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conéctate a servidores de terminal en tu red local."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Muodosta yhteys lähiverkon päätepalvelimiin."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connectez-vous à des serveurs de terminal sur votre réseau local."
+          }
+        },
+        "fr-CA": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connectez-vous à des serveurs de terminal sur votre réseau local."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अपने स्थानीय नेटवर्क पर टर्मिनल सर्वर से कनेक्ट करें।"
+          }
+        },
+        "hr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Povežite se s terminalskim poslužiteljima na lokalnoj mreži."
+          }
+        },
+        "hu": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Csatlakozás terminálszerverekhez a helyi hálózaton."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hubungkan ke server terminal di jaringan lokal Anda."
+          }
+        },
+        "is": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tengstu útstöðvarþjónum á staðarnetinu þínu."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connettiti ai server terminale sulla rete locale."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルネットワーク上のターミナルサーバに接続します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로컬 네트워크의 터미널 서버에 연결합니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sambung ke pelayan terminal pada rangkaian setempat anda."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Koble til terminalservere på det lokale nettverket."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Maak verbinding met terminalservers op je lokale netwerk."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Łącz się z serwerami terminali w sieci lokalnej."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conecte-se a servidores de terminal na sua rede local."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ligue-se a servidores de terminal na sua rede local."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectați-vă la servere de terminal din rețeaua locală."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подключайтесь к терминальным серверам в локальной сети."
+          }
+        },
+        "sk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pripájajte sa k terminálovým serverom v lokálnej sieti."
+          }
+        },
+        "sl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Povežite se s terminalskimi strežniki v lokalnem omrežju."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anslut till terminalservrar på ditt lokala nätverk."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เชื่อมต่อกับเซิร์ฟเวอร์เทอร์มินัลบนเครือข่ายเฉพาะที่ของคุณ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yerel ağınızdaki terminal sunucularına bağlanın."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Підключайтеся до термінальних серверів у локальній мережі."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kết nối với máy chủ terminal trên mạng cục bộ của bạn."
+          }
+        },
+        "yue-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连线到本地网络上嘅终端机服务器。"
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連接本地網絡上的終端機伺服器。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接到本地网络上的终端服务器。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連線至區域網路上的終端機伺服器。"
+          }
+        }
+      }
+    },
+    "NSLocationAlwaysAndWhenInUseUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يسجل Moth المواقع التقريبية أثناء جلسات SSH النشطة، بما في ذلك في الخلفية، لعرض سجل اتصالاتك والمساعدة في إبقاء الجلسات نشطة."
+          }
+        },
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth registra ubicacions aproximades durant les sessions SSH actives, fins i tot en segon pla, per mostrar el teu historial de connexions i ajudar a mantenir les sessions actives."
+          }
+        },
+        "cs": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth zaznamenává přibližné polohy během aktivních relací SSH, a to i na pozadí, aby mohl zobrazit historii vašich připojení a pomohl udržet relace aktivní."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth registrerer omtrentlige lokaliteter under aktive SSH-sessioner, også i baggrunden, for at vise din forbindelseshistorik og hjælpe med at holde sessioner aktive."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth zeichnet während aktiver SSH-Sitzungen ungefähre Standorte auf, auch im Hintergrund, um deinen Verbindungsverlauf anzuzeigen und dazu beizutragen, Sitzungen aktiv zu halten."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Το Moth καταγράφει κατά προσέγγιση τοποθεσίες κατά τη διάρκεια ενεργών συνεδριών SSH, ακόμη και στο παρασκήνιο, για να δείχνει το ιστορικό συνδέσεών σας και να βοηθά στη διατήρηση των συνεδριών ενεργών."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth records approximate locations during active SSH sessions, including in the background, to show your connection history and help keep sessions active."
+          }
+        },
+        "en-AU": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth records approximate locations during active SSH sessions, including in the background, to show your connection history and help keep sessions active."
+          }
+        },
+        "en-CA": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth records approximate locations during active SSH sessions, including in the background, to show your connection history and help keep sessions active."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth records approximate locations during active SSH sessions, including in the background, to show your connection history and help keep sessions active."
+          }
+        },
+        "en-IN": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth records approximate locations during active SSH sessions, including in the background, to show your connection history and help keep sessions active."
+          }
+        },
+        "en-PH": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth records approximate locations during active SSH sessions, including in the background, to show your connection history and help keep sessions active."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth records approximate locations during active SSH sessions, including in the background, to show your connection history and help keep sessions active."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth registra ubicaciones aproximadas durante las sesiones SSH activas, incluso en segundo plano, para mostrar tu historial de conexiones y ayudar a mantener activas las sesiones."
+          }
+        },
+        "es-419": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth registra ubicaciones aproximadas durante las sesiones SSH activas, incluso en segundo plano, para mostrar tu historial de conexiones y ayudar a mantener activas las sesiones."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth tallentaa likimääräisiä sijainteja aktiivisten SSH-istuntojen aikana, myös taustalla, näyttääkseen yhteyshistoriasi ja auttaakseen pitämään istunnot aktiivisina."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth enregistre des positions approximatives pendant les sessions SSH actives, y compris en arrière-plan, pour afficher votre historique de connexion et aider à maintenir les sessions actives."
+          }
+        },
+        "fr-CA": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth enregistre des positions approximatives pendant les sessions SSH actives, y compris en arrière-plan, pour afficher votre historique de connexion et aider à maintenir les sessions actives."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth सक्रिय SSH सेशन के दौरान, बैकग्राउंड में भी, आपका कनेक्शन इतिहास दिखाने और सेशन को सक्रिय बनाए रखने में मदद के लिए अनुमानित स्थान रिकॉर्ड करता है।"
+          }
+        },
+        "hr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth bilježi približne lokacije tijekom aktivnih SSH sesija, uključujući u pozadini, kako bi prikazao povijest vaših veza i pomogao održati sesije aktivnima."
+          }
+        },
+        "hu": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A Moth az aktív SSH-munkamenetek alatt – a háttérben is – hozzávetőleges helyeket rögzít a kapcsolódási előzmények megjelenítéséhez és a munkamenetek aktívan tartásának segítéséhez."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth merekam perkiraan lokasi selama sesi SSH aktif, termasuk di latar belakang, untuk menampilkan riwayat koneksi Anda dan membantu menjaga sesi tetap aktif."
+          }
+        },
+        "is": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth skráir áætlaðar staðsetningar meðan á virkum SSH-lotum stendur, einnig í bakgrunni, til að sýna tengingaferilinn þinn og hjálpa til við að halda lotum virkum."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth registra posizioni approssimative durante le sessioni SSH attive, anche in background, per mostrare la cronologia delle connessioni e aiutare a mantenere attive le sessioni."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mothは、接続履歴を表示し、セッションの維持に役立てるため、アクティブなSSHセッション中にバックグラウンドを含めておおよその位置情報を記録します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth는 연결 기록을 표시하고 세션을 활성 상태로 유지하는 데 도움을 주기 위해 활성 SSH 세션 중에 백그라운드를 포함하여 대략적인 위치를 기록합니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth merakam lokasi anggaran semasa sesi SSH aktif, termasuk di latar belakang, untuk menunjukkan sejarah sambungan anda dan membantu memastikan sesi kekal aktif."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth registrerer omtrentlige posisjoner under aktive SSH-økter, også i bakgrunnen, for å vise tilkoblingshistorikken din og bidra til å holde økter aktive."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth legt locaties bij benadering vast tijdens actieve SSH-sessies, ook op de achtergrond, om je verbindingsgeschiedenis te tonen en sessies actief te helpen houden."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth zapisuje przybliżone lokalizacje podczas aktywnych sesji SSH, również w tle, aby pokazywać historię połączeń i pomagać utrzymać aktywne sesje."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Moth registra localizações aproximadas durante sessões SSH ativas, inclusive em segundo plano, para mostrar seu histórico de conexões e ajudar a manter as sessões ativas."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Moth regista localizações aproximadas durante sessões SSH ativas, incluindo em segundo plano, para mostrar o seu histórico de ligações e ajudar a manter as sessões ativas."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth înregistrează locații aproximative în timpul sesiunilor SSH active, inclusiv în fundal, pentru a afișa istoricul conexiunilor și pentru a ajuta la menținerea sesiunilor active."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth записывает приблизительную геопозицию во время активных сеансов SSH, в том числе в фоновом режиме, чтобы показывать историю подключений и помогать поддерживать сеансы активными."
+          }
+        },
+        "sk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth zaznamenáva približné polohy počas aktívnych relácií SSH, a to aj na pozadí, aby mohol zobraziť históriu pripojení a pomáhať udržiavať relácie aktívne."
+          }
+        },
+        "sl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth beleži približne lokacije med aktivnimi sejami SSH, tudi v ozadju, da prikaže zgodovino povezav in pomaga ohranjati seje aktivne."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth registrerar ungefärliga platser under aktiva SSH-sessioner, även i bakgrunden, för att visa din anslutningshistorik och hjälpa till att hålla sessioner aktiva."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth จะบันทึกตำแหน่งที่ตั้งโดยประมาณระหว่างเซสชัน SSH ที่ใช้งานอยู่ รวมถึงในพื้นหลัง เพื่อแสดงประวัติการเชื่อมต่อของคุณและช่วยให้เซสชันยังคงทำงานอยู่"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth, bağlantı geçmişinizi göstermek ve oturumların etkin kalmasına yardımcı olmak için etkin SSH oturumları sırasında arka planda da dahil olmak üzere yaklaşık konumları kaydeder."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth записує приблизні локації під час активних сеансів SSH, зокрема у фоновому режимі, щоб показувати історію підключень і допомагати підтримувати сеанси активними."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth ghi lại vị trí gần đúng trong các phiên SSH đang hoạt động, kể cả ở chế độ nền, để hiển thị lịch sử kết nối của bạn và giúp giữ cho các phiên hoạt động."
+          }
+        },
+        "yue-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth 会喺 SSH 会话进行期间（包括喺后台）记录大概位置，用嚟显示你嘅连接记录，并帮助保持会话活跃。"
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth 會在 SSH 工作階段進行期間（包括在背景）記錄大概位置，以顯示你的連線記錄並協助保持工作階段運作。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth 会在 SSH 会话活跃期间（包括在后台）记录大致位置，以显示你的连接历史记录并帮助保持会话活跃。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth 會在 SSH 工作階段進行期間（包括在背景）記錄大略位置，以顯示您的連線歷史紀錄並協助保持工作階段運作。"
+          }
+        }
+      }
+    },
+    "NSLocationWhenInUseUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يستخدم Moth موقعك التقريبي لعرض الأماكن التي تتصل منها بخوادم SSH."
+          }
+        },
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth utilitza la teva ubicació aproximada per mostrar des d'on et connectes als servidors SSH."
+          }
+        },
+        "cs": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth používá vaši přibližnou polohu k zobrazení míst, odkud se připojujete k SSH serverům."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth bruger din omtrentlige lokalitet til at vise, hvor du opretter forbindelse til SSH-servere fra."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth verwendet deinen ungefähren Standort, um anzuzeigen, wo du dich mit SSH-Servern verbindest."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Το Moth χρησιμοποιεί την κατά προσέγγιση τοποθεσία σας για να δείχνει από πού συνδέεστε σε διακομιστές SSH."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth uses your approximate location to show where you connect to SSH servers."
+          }
+        },
+        "en-AU": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth uses your approximate location to show where you connect to SSH servers."
+          }
+        },
+        "en-CA": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth uses your approximate location to show where you connect to SSH servers."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth uses your approximate location to show where you connect to SSH servers."
+          }
+        },
+        "en-IN": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth uses your approximate location to show where you connect to SSH servers."
+          }
+        },
+        "en-PH": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth uses your approximate location to show where you connect to SSH servers."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth uses your approximate location to show where you connect to SSH servers."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth usa tu ubicación aproximada para mostrar desde dónde te conectas a servidores SSH."
+          }
+        },
+        "es-419": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth usa tu ubicación aproximada para mostrar desde dónde te conectas a servidores SSH."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth käyttää likimääräistä sijaintiasi näyttääkseen, missä muodostat yhteyden SSH-palvelimiin."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth utilise votre position approximative pour indiquer l’endroit où vous vous connectez aux serveurs SSH."
+          }
+        },
+        "fr-CA": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth utilise votre position approximative pour indiquer l’endroit où vous vous connectez aux serveurs SSH."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth आपके अनुमानित स्थान का उपयोग यह दिखाने के लिए करता है कि आप SSH सर्वर से कहाँ कनेक्ट होते हैं।"
+          }
+        },
+        "hr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth upotrebljava vašu približnu lokaciju kako bi prikazao gdje se povezujete na SSH poslužitelje."
+          }
+        },
+        "hu": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A Moth a hozzávetőleges helyzetét használja annak megjelenítésére, hogy honnan csatlakozik SSH-szerverekhez."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth menggunakan perkiraan lokasi Anda untuk menunjukkan tempat Anda tersambung ke server SSH."
+          }
+        },
+        "is": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth notar áætlaða staðsetningu þína til að sýna hvar þú tengist SSH-þjónum."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth utilizza la tua posizione approssimativa per mostrare da dove ti connetti ai server SSH."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mothは、SSHサーバに接続した場所を表示するために、おおよその位置情報を使用します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth는 SSH 서버에 연결한 위치를 표시하기 위해 사용자의 대략적인 위치를 사용합니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth menggunakan lokasi anggaran anda untuk menunjukkan tempat anda bersambung ke pelayan SSH."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth bruker den omtrentlige posisjonen din til å vise hvor du kobler til SSH-servere."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth gebruikt je locatie bij benadering om te tonen waar je verbinding maakt met SSH-servers."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth używa Twojej przybliżonej lokalizacji, aby pokazywać, skąd łączysz się z serwerami SSH."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Moth usa sua localização aproximada para mostrar onde você se conecta a servidores SSH."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Moth usa a sua localização aproximada para mostrar onde se liga a servidores SSH."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth folosește localizarea ta aproximativă pentru a arăta de unde te conectezi la serverele SSH."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth использует вашу приблизительную геопозицию, чтобы показывать, где вы подключаетесь к SSH-серверам."
+          }
+        },
+        "sk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth používa vašu približnú polohu na zobrazenie miest, odkiaľ sa pripájate k SSH serverom."
+          }
+        },
+        "sl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth uporablja vašo približno lokacijo, da prikaže, kje se povezujete s strežniki SSH."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth använder din ungefärliga plats för att visa var du ansluter till SSH-servrar."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth ใช้ตำแหน่งที่ตั้งโดยประมาณของคุณเพื่อแสดงตำแหน่งที่คุณเชื่อมต่อกับเซิร์ฟเวอร์ SSH"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth, SSH sunucularına nereden bağlandığınızı göstermek için yaklaşık konumunuzu kullanır."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth використовує вашу приблизну локацію, щоб показувати, звідки ви підключаєтеся до серверів SSH."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth sử dụng vị trí gần đúng của bạn để hiển thị nơi bạn kết nối với máy chủ SSH."
+          }
+        },
+        "yue-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth 会使用你嘅大概位置，显示你喺边度连接 SSH 服务器。"
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth 會使用你的大概位置來顯示你連線至 SSH 伺服器的地點。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth 使用你的大致位置来显示你连接 SSH 服务器的地点。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moth 會使用您的大略位置來顯示您連線至 SSH 伺服器的地點。"
+          }
+        }
+      }
+    },
+    "NSFaceIDUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استخدم Face ID لفتح قفل مفاتيح SSH الخاصة على هذا الجهاز."
+          }
+        },
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utilitza Face ID per desbloquejar les claus privades SSH en aquest dispositiu."
+          }
+        },
+        "cs": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Používejte Face ID k odemykání soukromých klíčů SSH na tomto zařízení."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brug Face ID til at låse private SSH-nøgler op på denne enhed."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verwende Face ID, um private SSH-Schlüssel auf diesem Gerät zu entsperren."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Χρησιμοποιήστε το Face ID για να ξεκλειδώνετε ιδιωτικά κλειδιά SSH σε αυτήν τη συσκευή."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Face ID to unlock SSH private keys on this device."
+          }
+        },
+        "en-AU": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Face ID to unlock SSH private keys on this device."
+          }
+        },
+        "en-CA": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Face ID to unlock SSH private keys on this device."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Face ID to unlock SSH private keys on this device."
+          }
+        },
+        "en-IN": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Face ID to unlock SSH private keys on this device."
+          }
+        },
+        "en-PH": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Face ID to unlock SSH private keys on this device."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Face ID to unlock SSH private keys on this device."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa Face ID para desbloquear las claves privadas SSH en este dispositivo."
+          }
+        },
+        "es-419": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa Face ID para desbloquear las claves privadas SSH en este dispositivo."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avaa SSH-yksityisavainten lukitus tällä laitteella Face ID:llä."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utilisez Face ID pour déverrouiller les clés privées SSH sur cet appareil."
+          }
+        },
+        "fr-CA": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utilisez Face ID pour déverrouiller les clés privées SSH sur cet appareil."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इस डिवाइस पर SSH निजी कुंजियाँ अनलॉक करने के लिए Face ID का उपयोग करें।"
+          }
+        },
+        "hr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upotrijebite Face ID za otključavanje privatnih SSH ključeva na ovom uređaju."
+          }
+        },
+        "hu": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Használja a Face ID-t az SSH privát kulcsok feloldásához ezen az eszközön."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gunakan Face ID untuk membuka kunci pribadi SSH di perangkat ini."
+          }
+        },
+        "is": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notaðu Face ID til að taka SSH-einkalykla úr lás í þessu tæki."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa Face ID per sbloccare le chiavi private SSH su questo dispositivo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスでSSH秘密鍵のロックを解除するにはFace IDを使用します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에서 SSH 개인 키의 잠금을 해제하려면 Face ID를 사용하십시오."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gunakan Face ID untuk membuka kunci peribadi SSH pada peranti ini."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bruk Face ID til å låse opp private SSH-nøkler på denne enheten."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gebruik Face ID om privé-SSH-sleutels op dit apparaat te ontgrendelen."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Używaj Face ID do odblokowywania prywatnych kluczy SSH na tym urządzeniu."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use o Face ID para desbloquear chaves privadas SSH neste dispositivo."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utilize o Face ID para desbloquear chaves privadas SSH neste dispositivo."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folosește Face ID pentru a debloca cheile private SSH pe acest dispozitiv."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используйте Face ID для разблокировки закрытых ключей SSH на этом устройстве."
+          }
+        },
+        "sk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Použite Face ID na odomykanie súkromných SSH kľúčov v tomto zariadení."
+          }
+        },
+        "sl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uporabite Face ID za odklepanje zasebnih ključev SSH v tej napravi."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Använd Face ID för att låsa upp privata SSH-nycklar på den här enheten."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ใช้ Face ID เพื่อปลดล็อคกุญแจส่วนตัว SSH บนอุปกรณ์นี้"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu aygıttaki SSH özel anahtarlarının kilidini açmak için Face ID'yi kullanın."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Використовуйте Face ID, щоб розблоковувати приватні ключі SSH на цьому пристрої."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sử dụng Face ID để mở khóa các khóa riêng tư SSH trên thiết bị này."
+          }
+        },
+        "yue-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 Face ID 解锁呢部设备上嘅 SSH 私人密钥。"
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 Face ID 解鎖此裝置上的 SSH 私人密鑰。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用面容 ID 解锁此设备上的 SSH 私钥。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 Face ID 解鎖此裝置上的 SSH 私密金鑰。"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

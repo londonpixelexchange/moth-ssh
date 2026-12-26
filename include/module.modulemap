@@ -1,0 +1,4 @@
+module MothSSH {
+    header "MothSSH.h"
+    export *
+}
