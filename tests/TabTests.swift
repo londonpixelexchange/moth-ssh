@@ -75,7 +75,7 @@ import Foundation
         }
         print("Stopped terminal offers Quick Connect without replacing retry or host verification")
         var retry = SSHRetryPolicy()
-        let now = Date()
+        let now = ContinuousClock.now
         let transientEvents: [Int32] = [-1,-2,-7,-9,-16,-17,-18,-19]
         precondition(transientEvents.allSatisfy { !retry.canOfferRetry(event:$0,ready:false) })
         retry.connected()
@@ -93,7 +93,20 @@ import Foundation
         }
         precondition(retry.automaticDelay(hasRemoteSession:true,backgrounded:false,now:now) == nil)
         retry.connected()
-        precondition(retry.automaticDelay(hasRemoteSession:true,backgrounded:false,now:now.addingTimeInterval(120)) == nil)
+        precondition(retry.automaticDelay(hasRemoteSession:true,backgrounded:false,now:now) == nil)
+        retry.foreground(now:now)
+        for index in 0..<3 {
+            let delay = retry.automaticDelay(hasRemoteSession:true,backgrounded:false,immediate:index == 0,now:now)
+            precondition(delay == (index == 0 ? 0 : index + 1))
+            retry.connected()
+        }
+        precondition(retry.automaticDelay(hasRemoteSession:true,backgrounded:false,now:now) == nil)
+        precondition(retry.canOfferRetry(event:-7,ready:true))
+        retry.foreground(now:now)
+        precondition(retry.automaticDelay(hasRemoteSession:true,backgrounded:false,now:now.advanced(by:.seconds(119))) == nil)
+        precondition(!retry.withinWindow(now:now.advanced(by:.seconds(120))))
+        precondition(retry.automaticDelay(hasRemoteSession:true,backgrounded:false,now:now) == 1)
+        print("Brief reconnections share one monotonic foreground retry window")
         print("Manual retry after transient loss, permanent errors and bounded remote recovery passed")
         var search = SearchPosition<Int>()
         precondition(search.move(0,query:"one",matches:[10,20,30],truncated:true) == 30)
@@ -112,6 +125,8 @@ import Foundation
         precondition(search.move(1,query:"log",matches:[20,30,40],truncated:false) == 30)
         precondition(search.move(0,query:"log",matches:[40,50],truncated:false) == 50)
         precondition(search.move(0,query:"new",matches:[50,60],truncated:false) == 60)
+        precondition(search.move(4,query:"new",matches:[50,60,70],truncated:false) == 70)
+        precondition(search.move(-5,query:"new",matches:[50,60,70],truncated:false) == 50)
         print("Scrollback refresh after new output, tab changes and eviction passed")
         print("Scrollback search wrap, advancing history, truncation and reset passed")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -352,6 +367,44 @@ import Foundation
         try checkRestoration([command,NSNull()],selected:"bad",expected:[],active:nil)
         try checkRestoration(mixed + [NSNull()],selected:last.uuidString,expected:[],active:nil)
         print("Partial restore, selection fallback, conflicting IDs and archive bounds passed")
+        // A misplaced directory or symlink must survive both saving and clearing.
+        let target = directory.appendingPathComponent("other.json")
+        let targetData = try JSONSerialization.data(withJSONObject:["records":[json(good)],"selected":first.uuidString])
+        try targetData.write(to:target)
+        let link = directory.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at:link,withDestinationURL:target)
+        let nested = directory.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at:nested,withIntermediateDirectories:false)
+        let sentinel = nested.appendingPathComponent("keep")
+        try targetData.write(to:sentinel)
+        for path in [link,nested] {
+            let isolated = Tabs(storage:path,defaults:defaults)
+            precondition(isolated.record(first) == nil)
+            isolated.persist()
+            precondition(isolated.saveError)
+            isolated.saveError = false
+            isolated.remember(isolated.selected,destination:address,hostID:nil,theme:"",boardID:nil,remoteSession:nil)
+            precondition(isolated.saveError)
+            precondition((try? Data(contentsOf:target)) == targetData && (try? Data(contentsOf:sentinel)) == targetData)
+            precondition((try? FileManager.default.destinationOfSymbolicLink(atPath:link.path)) == target.path)
+        }
+        let archive = LocalArchive.history
+        let archiveBytes = Data(repeating:65,count:archive.limit)
+        try archive.write(archiveBytes,to:file,options:.atomic)
+        precondition((try? archive.read(file)) == archiveBytes)
+        do {
+            try archive.write(archiveBytes + Data([66]),to:file,options:.atomic)
+            preconditionFailure("Oversized history replaced an existing archive")
+        } catch CocoaError.fileWriteUnknown {}
+        precondition((try? archive.read(file)) == archiveBytes)
+        try (archiveBytes + Data([66])).write(to:file)
+        do {
+            _ = try archive.read(file)
+            preconditionFailure("Oversized history loaded")
+        } catch CocoaError.fileReadTooLarge {}
+        try LocalArchive.clear(file)
+        try LocalArchive.clear(file)
+        print("Non-regular archives preserved, history bounds and repeated clearing passed")
         print("Tab history, resume, capacity, command exclusion, closure and restore settings passed")
     }
 }

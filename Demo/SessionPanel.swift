@@ -1,29 +1,6 @@
 import SwiftUI
 import SwiftTerm
 import UserNotifications
-import CryptoKit
-
-struct ServerPermissions {
-    private var scope = UUID().uuidString
-    init() {}
-    init(_ destination:Destination) {
-        // Bind grants to the full route and verified identities.
-        let nodes = destination.hops + [destination.target]
-        guard destination.mode != .telnet, nodes.allSatisfy({ !$0.pin.isEmpty }) else { return }
-        let fields = [[destination.mode.rawValue]] + nodes.map { [$0.user,$0.host,$0.port,$0.pin] }
-        if let bytes = try? JSONEncoder().encode(fields) {
-            scope = Data(SHA256.hash(data:bytes)).base64EncodedString()
-        }
-    }
-    var clipboard:Bool {
-        get { UserDefaults.standard.bool(forKey:"osc52."+scope) }
-        nonmutating set { UserDefaults.standard.set(newValue,forKey:"osc52."+scope) }
-    }
-    var notifications:Bool {
-        get { UserDefaults.standard.bool(forKey:"notices."+scope) }
-        nonmutating set { UserDefaults.standard.set(newValue,forKey:"notices."+scope) }
-    }
-}
 
 final class NoticePresenter:NSObject,UNUserNotificationCenterDelegate {
     static let shared = NoticePresenter()
@@ -41,8 +18,17 @@ extension Wire {
             if case .prompt = boundary { self.progress.prompt(); self.program = self.progress.summary ?? "" }
             self.shellRevision &+= 1
         }
-        for code in [7,52,99,777,5522,7501] {
-            terminal.registerOscHandler(code:code) { [weak self,weak source] bytes in
+        terminal.hostReset = { [weak self,weak source] in
+            guard let self, let source, source === self.view else { return }
+            self.messages = RemoteNotices()
+            self.clipboardOffer = RemoteClipboard()
+        }
+        for (code,limit) in [(7,4095),(52,350000),(99,16384),(777,16384),(5522,16384),(7501,4096)] {
+            terminal.registerOscHandler(code:code,maximumPayloadBytes:limit,onOverflow:{ [weak self,weak source] in
+                guard let self, let source, source === self.view else { return }
+                if code == 99 { self.messages = RemoteNotices() }
+                if code == 52 || code == 5522 { self.clipboardOffer = RemoteClipboard() }
+            }) { [weak self,weak source] bytes in
                 guard let self, let source, source === self.view, self.ready else { return }
                 switch code {
                 case 7:
@@ -51,10 +37,10 @@ extension Wire {
                     self.directory = SessionText.clean(url.path,limit:512)
                 case 52:
                     self.clipboardOffer = RemoteClipboard()
-                    guard self.visible, self.permissions.clipboard, let text = SessionText.clipboard(bytes) else { return }
+                    guard self.acceptsRemoteClipboard, let text = SessionText.clipboard(bytes) else { return }
                     UIPasteboard.general.setItems([["public.utf8-plain-text":text]],options:[.localOnly:true])
                 case 5522:
-                    let offer = self.clipboardOffer.receive(bytes,allowed:self.visible && self.permissions.clipboard)
+                    let offer = self.clipboardOffer.receive(bytes,allowed:self.acceptsRemoteClipboard)
                     if let text = offer.text {
                         UIPasteboard.general.setItems([["public.utf8-plain-text":text]],options:[.localOnly:true])
                     }
@@ -125,14 +111,15 @@ struct SessionPanel:View {
                     }))
                     Toggle("Server notifications",isOn:Binding(get:{ notices },set:{ enabled in
                         notices = enabled
-                        wire.permissions.notifications = false
+                        denied = false
                         wire.messages = RemoteNotices()
-                        guard enabled else { return }
+                        let permissions = wire.permissions
+                        guard let request = permissions.requestNotifications(enabled) else { return }
                         let generation = wire.generation
                         Task {
                             let allowed = (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.badge])) == true
-                            guard notices, generation == wire.generation else { return }
-                            wire.permissions.notifications = allowed
+                            let current = notices && generation == wire.generation && wire.permissions === permissions
+                            guard permissions.finishNotifications(request, allowed: allowed, current: current) else { return }
                             notices = allowed; denied = !allowed
                         }
                     }))

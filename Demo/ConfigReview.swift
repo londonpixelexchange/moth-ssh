@@ -29,10 +29,16 @@ struct ConfigReview: View {
                     } description: {
                         Text("Choose a copy of your SSH config from Files. You’ll review the servers before saving. No keys or commands are imported.")
                     } actions: {
-                        Button("Choose file",systemImage:"folder") { choosing = true }.buttonStyle(.borderedProminent)
+                        Button("Choose file",systemImage:"folder") { choosing = true }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                            .tint(Color(red:0.32,green:0.25,blue:0.65))
+                            .foregroundStyle(.white)
                     }
                 }
             }
+            .frame(maxWidth:.infinity, maxHeight:.infinity)
+            .background(Color(uiColor:.systemBackground))
             .navigationTitle(LocalizedStringKey(parsed == nil ? "Import servers" : "Review servers"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

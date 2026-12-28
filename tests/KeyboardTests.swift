@@ -18,6 +18,20 @@ import Foundation
         let restored = history.step(from:undone,redo:true)
         history.record(from:undone,to:restored)
         precondition(restored == draft && !history.canRedo)
+        // A slider can disappear on rotation or backgrounding before SwiftUI
+        // delivers the final edit callback. Duplicate callbacks are harmless.
+        var interrupted = KeyboardHistory()
+        interrupted.dragging(true,draft:start)
+        var intermediate = start
+        intermediate.radius = 12
+        interrupted.record(from:start,to:intermediate)
+        interrupted.dragging(true,draft:intermediate)
+        interrupted.dragging(false,draft:restored)
+        interrupted.dragging(false,draft:restored)
+        interrupted.record(from:intermediate,to:restored)
+        precondition(interrupted.canUndo && !interrupted.canRedo)
+        precondition(interrupted.step(from:restored,redo:false) == start)
+        precondition(!interrupted.canUndo && interrupted.canRedo)
         let prior = history.step(from:restored,redo:false)
         history.record(from:restored,to:prior)
         draft = prior
@@ -77,12 +91,84 @@ import Foundation
         bad = copy
         bad.alternates = ["2.99":"?"]
         try reject(bad)
+        bad = copy
+        bad.colours = ["Accent":0x1000000]
+        try reject(bad)
+        for name in ["unsupported", copy.layout.rawValue, KeyboardLayout.qwerty.rawValue] {
+            bad = copy
+            bad.inactiveLayouts = [name:Board.LayoutEdits(swaps:[:],widths:["8.99":1],alternates:["1.1":"return"])]
+            try reject(bad)
+        }
         precondition((try? KeyboardTransfer.decode(Data())) == nil)
         precondition((try? KeyboardTransfer.decode(Data(count:KeyboardTransfer.limit+1))) == nil)
+        let longName = "a" + String(repeating:"\u{301}",count:255)
+        precondition(Board.validName(longName) && !Board.validName(longName+" 2"))
+        for invalid in [" ", "a\nb", "a\u{202e}b", String(repeating:"x",count:33)] {
+            precondition(!Board.validName(invalid))
+        }
+        let longBoard = Board(name:longName)
+        store.save(longBoard)
+        let longCopy = try store.importedKeyboard(KeyboardTransfer.encode(longBoard))
+        precondition(Board.validName(longCopy.name) && longCopy.name != longName)
+        precondition(longBoard.exportFilename.utf8.count < 240)
+        precondition(Board(name:"ab/c:d").exportFilename == "Moth - ab-c-d")
+        _ = try KeyboardTransfer.encode(longCopy)
         print("Keyboard history and layout file tests passed")
     }
 
+    static func checkEditCycles() throws {
+        var draft = Board.everyday()
+        var history = KeyboardHistory()
+        var states = [draft]
+        func edit(_ update:(inout Board) -> Void) {
+            let previous = draft
+            update(&draft)
+            history.record(from:previous,to:draft)
+            if previous != draft { states.append(draft) }
+        }
+        for pass in 0..<4 {
+            for layout in KeyboardLayout.allCases {
+                edit { $0.changeLayout(layout) }
+                edit { $0.edit(.addRow(["space","/","return","⌫"]),at:"1.0") }
+                edit { $0.edit(.moveRow(4),at:"2.0") }
+                edit { $0.edit(.add("?"),at:"4.1") }
+                edit { $0.edit(.swap("4.0"),at:"4.3") }
+                edit { $0.edit(.move("4.2"),at:"4.1") }
+                edit { $0.split = pass % 2 == 0 }
+                edit { $0.edit(.removeRow,at:"4.0") }
+                edit { $0.rearrangeSymbols(from:"2.0",to:"4.1",move:pass % 2 == 0) }
+                let bytes = try KeyboardTransfer.encode(draft)
+                var decoded = try KeyboardTransfer.decode(bytes)
+                decoded.id = draft.id
+                precondition(decoded == draft)
+                for symbols in [false,true] {
+                    for (index,row) in decoded.rows(symbols:symbols,shift:true).enumerated() {
+                        for width in [320.0,579,580,1024] {
+                            let g = decoded.rowGeometry(row,row:index,symbols:symbols,width:width)
+                            precondition(g.widths.count == row.count && g.widths.allSatisfy { $0.isFinite && $0 > 0 })
+                            precondition(abs(g.widths.reduce(0,+) + 2*g.inset + g.gap - width) < 0.0001)
+                        }
+                    }
+                }
+            }
+        }
+        precondition(states.count > KeyboardHistory.limit)
+        let retained = states.suffix(KeyboardHistory.limit+1)
+        for redo in [false,true] {
+            let sequence = redo ? Array(retained) : Array(retained.reversed())
+            for expected in sequence.dropFirst() {
+                let previous = draft
+                draft = history.step(from:draft,redo:redo)
+                history.record(from:previous,to:draft)
+                precondition(draft == expected)
+            }
+            precondition(redo ? !history.canRedo : !history.canUndo)
+        }
+        print("Keyboard edit cycles, split geometry, file round trips and complete undo/redo passed")
+    }
+
     @MainActor static func main() async throws {
+        try checkEditCycles()
         try checkHistoryAndFiles()
         for layout in KeyboardLayout.allCases {
             var board = Board(layout:layout)
@@ -192,14 +278,39 @@ import Foundation
         }
         print("Symbol layer matches hints across layouts")
         print("Custom grid across layouts passed")
-        struct Theme: Decodable { let background, accent:Int }
+        struct Theme: Decodable { let background, foreground, accent:Int; let light:Bool }
         let themes = try JSONDecoder().decode([Theme].self,from:Data(contentsOf:URL(fileURLWithPath:"Demo/Themes.json")))
         func checkInk(_ base:Int, _ accent:Int) {
             let ink = KeyColour.accentInk(base:base,accent:accent)
             let a = KeyColour.luminance(ink) + 0.05, b = KeyColour.luminance(accent) + 0.05
             precondition(max(a,b) / min(a,b) >= 4.5)
         }
-        for theme in themes { checkInk(theme.background,theme.accent) }
+        func checkFace(_ face:Int, ink:Int) {
+            // The brightest part of the sculpted face has an 8% white highlight.
+            func lifted(_ shift:Int) -> Int {
+                let channel = (face >> shift) & 255
+                return ((92 * channel + 8 * 255 + 50) / 100) << shift
+            }
+            for surface in [face, lifted(16) | lifted(8) | lifted(0)] {
+                let a = KeyColour.luminance(surface) + 0.05
+                let b = KeyColour.luminance(ink) + 0.05
+                precondition(max(a,b) / min(a,b) >= 4.5)
+            }
+        }
+        for theme in themes {
+            checkInk(theme.background,theme.accent)
+            let cap = theme.light ? 0xFFFFFF : KeyColour.darkFace(background:theme.background,tint:theme.foreground)
+            let modifier = theme.light ? theme.background : KeyColour.darkFace(background:theme.background,tint:theme.accent)
+            for face in [cap,modifier,theme.background] { checkFace(face,ink:theme.foreground) }
+        }
+        for scheme in KeyColour.allCases {
+            guard let colours = scheme.fixedColours else { continue }
+            checkInk(colours.base,colours.highlight)
+            for face in [colours.cap,colours.modifier,colours.base] {
+                checkFace(face,ink:colours.text)
+                checkFace(face,ink:colours.secondary)
+            }
+        }
         for level in 0...255 { checkInk(level * 0x010101,level * 0x010101) }
         precondition(KeyColour.accentInk(base:0x171920,accent:0xFF9261) == 0x171920)
         precondition(KeyColour.accentInk(base:0x000000,accent:0x000000) == 0xFFFFFF)
@@ -429,6 +540,29 @@ import Foundation
             precondition(Boards(defaults:defaults).current == safe)
         }
         print("Keyboard bounds, broken swap chains, preserved rotations and inactive layout recovery passed")
+        var damagedGrid = first
+        let otherLayout = KeyboardLayout.qwerty.rawValue
+        damagedGrid.grids = [first.layout.rawValue:[["2.2","+a"]],otherLayout:[["+b"]]]
+        damagedGrid.colours = ["Accent":0xabcdef,"Text":-1,"Unsupported":1]
+        damagedGrid.widths = ["0.1":2,"2.2":3]
+        damagedGrid.alternates = ["0.0":"!","0.1":"return","2.2":"?"]
+        let edits = Board.LayoutEdits(swaps:[:],widths:["0.0":2,"0.1":3],alternates:["0.0":"?","0.1":"!"])
+        damagedGrid.inactiveLayouts = [otherLayout:edits,first.layout.rawValue:edits,"unknown":edits]
+        let damagedData = try JSONEncoder().encode(Fixture(items:[damagedGrid]))
+        defaults.set(damagedData,forKey:"keyboards.v1")
+        let recoveredGrid = Boards(defaults:defaults)
+        var gridCopy = recoveredGrid.current
+        precondition(gridCopy.colours == ["Accent":0xabcdef])
+        precondition(gridCopy.widths == ["0.1":2] && gridCopy.alternates == ["0.0":"!"])
+        precondition(gridCopy.inactiveLayouts?.count == 1)
+        _ = try KeyboardTransfer.encode(gridCopy)
+        gridCopy.changeLayout(.qwerty)
+        precondition(gridCopy.widths == ["0.0":2] && gridCopy.alternates == ["0.0":"?"])
+        precondition(defaults.data(forKey:"keyboards.v1") == damagedData)
+        recoveredGrid.save(gridCopy)
+        precondition(defaults.data(forKey:"keyboards.v1.recovery") == damagedData)
+        precondition(Boards(defaults:defaults).current == gridCopy)
+        print("Recovered custom grids preserve valid positions and remain exportable")
         var mixedKeys = first
         mixedKeys.shortcuts = ["F2","unknown","^C","F2","text\r","\\"]
         mixedKeys.alternates = ["1.0":"enter\r","2.0":"^C","2.1":"%"]
@@ -640,14 +774,21 @@ import Foundation
             precondition(base[0] == ["esc","tab","ctrl","alt","↑","↓","←","→"])
             precondition(base[5] == ["#+=","◎","space","return"])
             precondition(symbols[5] == ["abc","◎","space","return"])
-            precondition(symbols[1].joined() == "!@#$%^&*()")
-            precondition(symbols[2].joined() == "[]{}<>|\\^~")
-            precondition(symbols[3].joined() == "-_+=:;\"'\u{60}")
-            precondition(symbols[4].joined() == "⇧.,?!'/=⌫")
+            precondition(symbols[1].joined() == "1234567890")
+            precondition(symbols[2].joined() == "[]{}<>|\\\u{60}~")
+            precondition(symbols[3].joined() == "-/:;()£&@")
+            precondition(symbols[4].joined() == "⇧.,?!'_=⌫")
+            let printableSymbols = symbols[1...4].joined().filter(Board.isPrintable)
+            precondition(printableSymbols.count == 36 && Set(printableSymbols).count == 36)
+            let shiftedSymbols = fresh.rows(symbols:true,shift:true)
+            precondition(shiftedSymbols[1].joined() == "!@#$%^&*()")
+            precondition(shiftedSymbols[4].joined() == "⇧.,?!\"_+⌫")
+            precondition(fresh.slideKey(modifier:"⇧",row:4,column:5,symbols:true,shifted:false) == "\"")
+            precondition(fresh.rows(symbols:true,shift:false,caps:true) == symbols)
             precondition(fresh.weights(base[0],row:0,symbols:false) == [1.5,1.5,2,1.5,1,1,1,1])
             precondition(fresh.weights(base[5],row:5,symbols:false) == [1.8,1,7,2])
             var typed = Set<String>()
-            for layer in [base,symbols,fresh.rows(symbols:false,shift:true)] {
+            for layer in [base,symbols,shiftedSymbols,fresh.rows(symbols:false,shift:true)] {
                 for key in layer.joined() { typed.insert(key == "space" ? " " : key) }
             }
             precondition((32...126).allSatisfy { typed.contains(String(UnicodeScalar($0)!)) })
@@ -656,10 +797,36 @@ import Foundation
             reopened.changeLayout(.azerty)
             reopened.changeLayout(.qwerty)
             precondition(reopened == fresh)
+            precondition(fresh.alternate(row:3,column:1) == "/" && fresh.alternate(row:4,column:6) == "_")
+            var reset = fresh
+            reset.alternates = ["3.1":"#"]
+            precondition(reset.alternate(row:3,column:1) == "#")
+            reset.alternates = nil
+            precondition(reset.rows(symbols:true,shift:false) == symbols)
+            var previous = fresh
+            previous.shiftedSymbols = nil
+            previous.alternates = ["4.1":".","4.2":",","4.3":"?","4.4":"!","4.5":"'","4.6":"/","4.7":"="]
+            func loadPrevious(_ old:Board) throws -> Boards {
+                let profiles = try JSONSerialization.jsonObject(with:JSONEncoder().encode([old]))
+                let data = try JSONSerialization.data(withJSONObject:["items":profiles,"active":old.id.uuidString,"fontRevision":1])
+                preferences.set(data,forKey:"keyboards.v1")
+                return Boards(defaults:preferences)
+            }
+            let migrated = try loadPrevious(previous)
+            var expected = previous
+            expected.alternates?["3.1"] = "/"
+            expected.alternates?["4.6"] = "_"
+            precondition(migrated.current == expected)
+            precondition(Boards(defaults:preferences).current == expected)
+            migrated.save(previous)
+            precondition(Boards(defaults:preferences).current == previous)
+            previous.alternates?["3.1"] = "+"
+            let customised = try loadPrevious(previous)
+            precondition(customised.current == previous)
             print("Everyday preset, both layers, 95 printable characters and persistence passed")
         }
         var custom = Board()
-        precondition(Board.punctuation.count == 32 && Set(Board.punctuation).count == 32)
+        precondition(Board.punctuation.count == 33 && Set(Board.punctuation).count == 33)
         let original = try JSONEncoder().encode(custom)
         let restored = try JSONDecoder().decode(Board.self,from:original)
         precondition(restored == custom && restored.widths == nil && restored.glide == nil)

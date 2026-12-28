@@ -2,8 +2,13 @@
 
 Native iPhone and iPad terminal prototype. The Moth scheme uses the adjacent
 moth-app checkout for the SwiftTerm package, Wumpus Mono Pro faces and Nerd
-Font symbols. The app connects directly to an SSH server and requests an
+Font symbols. Use Moth 0.40.0 or a later checkout with the SwiftTerm security
+fixes. Remote sessions accept direct Kitty graphics data and disallow regular
+files, temporary files and local shared memory as image sources.
+The app connects directly to an SSH server and requests an
 interactive xterm-256color PTY. Use trusted test environments during development.
+
+Open Appearance & input → Privacy policy to read the policy offline.
 
 ## Quick Connect
 
@@ -113,11 +118,15 @@ Turn off Reconnect on return to avoid retaining credentials. Disconnecting
 stops retries. Close a remote tmux shell with exit when finished.
 
 Connection locations in the session menu is off by default. When enabled,
-Moth requests background location access while SSH is active. The history
+Moth requests When In Use access. Recording starts in the foreground
+with an active SSH connection and can continue in the background.
+It stops when the last SSH tab disconnects, permission is revoked or
+recording is disabled. The history
 contains the latest 100 approximate locations, server names and times.
 It stays on this device. You can clear it in the same menu.
 Clearing history also discards the in-memory location samples and ignores
-readings taken before the clear. Recording stays enabled until you turn it off.
+readings taken before the clear. Each SSH session ignores readings from
+before it connected. Recording stays enabled until you turn it off.
 Location updates may help during app switches and consume additional battery. A network change
 or iOS termination can still end a connection.
 
@@ -170,7 +179,9 @@ can exhaust the device’s available memory. Off clears scrollback. Reducing the
 immediately. Raising it only retains more output from that point onward.
 
 Under Appearance & input → Bell, enable the visual border, sound or app
-icon count independently. The visual border is on by default.\nChoose Style → Full-screen flash for a brief tint across the app window,\nincluding the Moth keyboard. Choose a Moth
+icon count independently. The visual border is on by default.
+Choose Style → Full-screen flash for a brief tint across the app window,
+including the Moth keyboard. Choose a Moth
 sound and volume, then use Preview Bell without changing the badge. Silent
 mode silences the sound. The badge counts terminal bells across sessions
 while Moth can process their output. It clears on returning to the app or
@@ -226,7 +237,10 @@ Choose a profile from the globe menu or Appearance & input within a tab to
 change that tab’s keyboard. Default follows the profile selected from Servers.
 New installations start with Everyday, a tall QWERTY keyboard with a wide
 Space bar, icon modifiers and punctuation on the Symbols layer. Choose
-+ Everyday in the keyboard management menu to create a fresh copy.
+**+ Everyday** in the keyboard management menu to create a fresh copy.
+The Symbols layer keeps the digits and puts slash on S and underscore on N.
+On this layer, Shift with apostrophe gives a double quote, Shift with
+equals gives plus, and Shift with a digit gives its usual symbol.
 
 Use the arrows above the keyboard preview or ⌘Z and ⇧⌘Z to undo and redo
 up to 64 edits in the current draft. Switching keyboards clears the history.
@@ -301,7 +315,8 @@ to apply the saved theme, font, cursor, bell, scrollback limit, server
 presentation, shell exit preference and active keyboard. A smaller history
 limit can discard older lines in live sessions.
 
-Moth matches existing SSH keys by fingerprint. Enable Include private keys
+Moth matches existing SSH keys by fingerprint and protection method.
+Enable Include private keys
 during restore to add missing keys from the backup. Original key protection
 is retained. Passphrase-protected keys require the original key passphrase
 and biometric keys require biometric enrolment on the new device. Reassign
@@ -326,7 +341,43 @@ notices for these additional families under the SIL Open Font License 1.1.
 - [IBM Plex Mono](https://github.com/IBM/plex), from the desktop resources
 - [Monaspace](https://github.com/githubnext/monaspace/tree/f31794b6e9e65698a062262e2f826f679dcb7070/fonts/Static%20Fonts)
 
-## Build the app
+## Build the iOS release
+
+Use an Apple Silicon Mac, full Xcode, Rust with the iOS target, Python 3.11
+or later and CMake 3.31. The source distribution includes the required
+parts of the desktop project beside the mobile project. Keep the two
+directories together. From the extracted MothSSH directory run
+
+```sh
+shasum -a 256 -c SHA256SUMS
+cd moth-ssh
+rustup target add aarch64-apple-ios
+cargo fetch --locked --target aarch64-apple-ios
+work=$(mktemp -d)
+bash scripts/archive.sh "$work/release"
+```
+
+The result is an unsigned device archive at `$work/release/Moth.xcarchive`.
+For local signing, set DEVELOPMENT_TEAM to a team with a matching signing
+identity and provisioning profile before running the archive script.
+Signing keys and profiles are not part of the source distribution.
+
+The archive uses original Mosh 1.4.0. It builds the C++ client, disables
+the default Rust Mosh backend and generates matching notices. The release
+link map and packaged notices are checked together. The native sources
+come from the included sources/native archives when present. The build
+fetches the pinned protoc tool and any absent native archives and checks
+their SHA-256 hashes. The matching Rust crate sources are included in
+sources/rust for reference. Cargo uses its own registry cache populated
+by the fetch command.
+
+From a pair of Git checkouts, run
+`python3 -B scripts/source-package.py "$work/release/native" "$work/source.tar.gz"`
+to assemble the corresponding source, including the local SwiftTerm changes.
+The script reads working files, so build and package the same revision
+without intervening edits.
+
+## Build the development app
 
 To build the local framework, set CARGO_TARGET_DIR to an absolute scratch
 directory and run `bash tests/package-demo.sh "$PWD/MothSSH.xcframework"`
@@ -354,12 +405,16 @@ Run as an ordinary user. UDID identifies a booted ARM64 iOS simulator.
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 out="$(mktemp -d)"
 bash tests/build.sh "$out"
+"$out/identities-host"
+xcrun simctl spawn "$UDID" "$out/identities-iphonesimulator"
 python3 -B tests/interop.py "$out/probe"
 python3 -B tests/interop.py xcrun simctl spawn "$UDID" "$out/iphonesimulator"
 ```
 
 The output directory holds Cargo intermediates, MothSSH.xcframework and
-three linked executables. Use a fresh directory per build. These debug
+two executables per target. The identity tests use temporary keys for all
+eight key types, check passphrase changes and verify that failed imports
+clear the output buffers. Use a fresh directory per build. These debug
 binaries can contain build paths. Keep them local.
 
 Each run creates temporary keys and unprivileged loopback servers.
@@ -388,6 +443,24 @@ See [Architecture and validation](ARCHITECTURE.md) for evidence and remaining wo
 
 ## Additional checks
 
+With Python 3.11 or newer and a populated Cargo registry cache, run
+`python3 -B tests/locked-sources.py` to verify the cached crates.io archives
+against Cargo.lock and compare unpacked source files with those archives.
+The check runs offline for both iOS dependency graphs. Advisory review and
+the checksums for the separate native Mosh sources are independent.
+
+The upstream build checks each native archive against its target and input
+hashes. Rebuild the affected slices after changing the bridge or build
+scripts. Run `python3 -B tests/native-stamp.py` with a temporary directory
+in `MOTH_SCRATCH` to test the consistency checks offline. The stamp detects
+stale or mixed build outputs and does not authenticate the build producer.
+
+Run `bash tests/terminal-security.sh "$UDID"` with a booted disposable
+iOS simulator and an absolute temporary directory in `MOTH_SCRATCH`.
+The runner copies the shared SwiftTerm sources and selected regression suites
+into that directory. It also tests UIKit image limits, direct Kitty graphics
+and window resize requests. Remove the temporary directory after the run.
+
 To test one and two jumps, per-host discovery and refusal paths, run the
 following after building the framework above. These fixtures only permit
 forwarding between the selected loopback ports and prohibit jump shells.
@@ -406,13 +479,49 @@ mosh-server and tmux on PATH and the etserver and etterminal executables
 in ET_BIN. The Eternal Terminal check interrupts the stream during a command.
 On a disposable simulator with a Debug app installed, run
 python3 -B tests/recovery.py "$UDID" to interrupt SSH while backgrounded and
-verify reconnection to the same explicitly enabled tmux pane. Add --plain
+verify reconnection to the same explicitly enabled tmux pane. Add --flapping
+to verify that intermittent connections share a limit of three automatic
+reattachments in the two minutes after foregrounding. Add --plain
 to check a normal shell through delayed replies and a dropped connection.
 The fixture verifies cursor reports before and after backgrounding and
 checks that a dropped transport does not trigger a replacement shell.
-For repeated background cycles, set MOTH_RECOVERY_CYCLES and
+With --plain, set MOTH_RECOVERY_VAULT to keychain or passphrase to import
+a disposable identity, authenticate with it and check the exact initial
+command without executing it. The keychain case also checks encrypted
+export and reimport, rollback after a failed library write, and repeated
+restore with a remapped identity before login.
+For repeated SSH background cycles, set MOTH_RECOVERY_CYCLES and
 MOTH_BACKGROUND_SECONDS in the environment with --plain. Each cycle checks
 the original shell PID and a fresh terminal response. This test restarts the app.
+
+On Apple Silicon, set MOTH_SCRATCH to a temporary directory and run
+`bash tests/scrollback-profile.sh "$UDID"` with a booted test simulator.
+It checks one long wrapped line and 100,000 rows of output with bounded and
+growing history. Both history modes inject output between search batches
+and compare the result with a fresh scan. These workloads report elapsed
+time, longest search slice and changes in peak resident memory. A separate
+workload interleaves six terminals with plain, coloured and wide text.
+It closes a middle session, checks the surviving histories and measures
+heap usage after closing all six. All measurements are simulator results.
+
+To check the native Mosh client in the app, use CMake 3.31, a local
+`mosh-server`, a fresh scratch directory and a disposable booted simulator.
+This replaces the simulator's test app, switches to Settings and returns
+to the same session.
+
+```sh
+export MOTH_SCRATCH="$out" MOTH_DERIVED_DATA="$out/DerivedData"
+bash tests/upstream-app.sh
+xcrun simctl install "$UDID" "$MOTH_DERIVED_DATA/Build/Products/Debug-iphonesimulator/Moth.app"
+python3 -B tests/protocols.py "$UDID" "" "" MoshApp
+```
+
+The UDP relay drops traffic twice and changes the port facing the server.
+The fixture checks for a waiting state, a fresh frame in the terminal
+and a one-byte response from the same session after each outage. It also
+checks that the client changes its UDP source port on foregrounding.
+Set MOTH_MOSH_CYCLES to 1–4 to repeat the pair of outages on one session.
+MOTH_MOSH_BACKGROUND_SECONDS sets the background outage to 10–60 seconds.
 
 Run python3 -B tests/locales.py --mac-resources ../moth-app/Moth/Resources
 --bundle "$APP" to compare the packaged translations with all three source

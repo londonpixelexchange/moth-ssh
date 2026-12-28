@@ -268,7 +268,7 @@ impl Session {
                         if heard.elapsed()>Duration::from_secs(24){return Err(-7)}
                         (0,vec![])
                     }
-                    action=input.recv()=>match action{
+                    action=next_live(input)=>match action{
                         None=>return self.send(&mut tx,11,Vec::new()).await,
                         Some(Action::Resume)=>(0,vec![]),
                         Some(Action::Input(data))=>(1,Payload{data}.encode_to_vec()),
@@ -310,6 +310,9 @@ pub(super) async fn run(
     let mut returning = false;
     let mut attempts = 0;
     loop {
+        if input.is_closed() {
+            return Ok(());
+        }
         let setup = async {
             let mut socket = TcpStream::connect((host, port)).await.map_err(|_| -7)?;
             socket.set_nodelay(true).map_err(|_| -7)?;

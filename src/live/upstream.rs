@@ -434,6 +434,70 @@ sleep 1"#;
     }
 
     #[test]
+    fn interrupted_startup() {
+        use tokio::{net::UdpSocket, time::timeout};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            for pass in 0..8 {
+                // A silent UDP endpoint holds the client in its startup phase.
+                // Wait for a real first packet before dropping either channel.
+                let sink = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let port = sink.local_addr().unwrap().port();
+                let token = format!("{port} AAAAAAAAAAAAAAAAAAAAAA");
+                let (tx, input) = mpsc::channel(8);
+                let (output, mut rx) = mpsc::channel(8);
+                let session = run("127.0.0.1", &token, 80, 24, input, output);
+                tokio::pin!(session);
+                let mut packet = [0; 2048];
+                tokio::select! {
+                    result = &mut session => panic!("Startup ended early: {result:?}"),
+                    received = timeout(Duration::from_secs(3), sink.recv_from(&mut packet)) => {
+                        assert!(received.unwrap().unwrap().0 > 0);
+                    }
+                }
+                assert!(rx.is_empty());
+                tx.try_send(Action::Resize(100, 32)).unwrap();
+                tx.try_send(Action::Resume).unwrap();
+                let deadline = Duration::from_secs(2);
+                if pass % 2 == 0 {
+                    drop(tx);
+                    assert_eq!(timeout(deadline, session).await.unwrap(), Err(-7));
+                    assert!(rx.recv().await.is_none());
+                } else {
+                    drop(rx);
+                    assert_eq!(timeout(deadline, session).await.unwrap(), Err(-7));
+                    assert!(tx.is_closed());
+                }
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "waits for the real Mosh startup timeout"]
+    fn silent_startup_times_out() {
+        let sink = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = sink.local_addr().unwrap().port();
+        let token = format!("{port} AAAAAAAAAAAAAAAAAAAAAA");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (_tx, input) = mpsc::channel(8);
+            let (output, mut rx) = mpsc::channel(8);
+            let start = Instant::now();
+            let session = run("127.0.0.1", &token, 80, 24, input, output);
+            let result = tokio::time::timeout(Duration::from_secs(25), session).await;
+            assert_eq!(result.unwrap(), Err(-12));
+            assert!(start.elapsed() >= Duration::from_secs(20));
+            assert!(rx.recv().await.is_none());
+        });
+    }
+
+    #[test]
     fn validates_grid() {
         assert_eq!(dimensions(80, 24), Ok((80, 24)));
         for (w, h) in [(0, 24), (80, 0), (u32::MAX, 1), (4096, 4096)] {

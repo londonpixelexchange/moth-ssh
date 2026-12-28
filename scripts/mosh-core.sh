@@ -3,18 +3,22 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "${MOTH_MOSH_DIR:?Set MOTH_MOSH_DIR to a dedicated scratch directory}"
+command -v cmake >/dev/null || { echo "CMake is required to build Protobuf Lite" >&2; exit 1; }
 fetch() {
     if [[ ! -f "$1" ]]; then curl -fLsS "$2" -o "$1"; fi
     echo "$3  $1" | shasum -a 256 -c -
 }
 fetch m.tgz https://github.com/mobile-shell/mosh/releases/download/mosh-1.4.0/mosh-1.4.0.tar.gz 872e4b134e5df29c8933dff12350785054d2fd2839b5ae6b5587b14db1465ddd
-fetch p.tgz https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protobuf-cpp-3.21.12.tar.gz 4eab9b524aa5913c6fffb20b2a8abf5ef7f95a80bc0701f3a6dbb4c607f73460
-fetch c.zip https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protoc-21.12-osx-aarch_64.zip 96839af0caed64352442fc8236f4bdf7c1cd6efcfaa98fa5db37307a73fc7c70
+fetch p37.tgz https://github.com/protocolbuffers/protobuf/releases/download/v37.1/protobuf-37.1.tar.gz 860ce50b453364b758cec7edd13d9adbb999e00eca5a535bc5bbe5c0d2e7cb61
+fetch c37.zip https://github.com/protocolbuffers/protobuf/releases/download/v37.1/protoc-37.1-osx-aarch_64.zip 54960dc0dd71d714d653ec2050bd3f3b0e8393f4c3f174dffc89445e5cee601f
+fetch absl.tgz https://github.com/abseil/abseil-cpp/releases/download/20250814.1/abseil-cpp-20250814.1.tar.gz 1692f77d1739bacf3f94337188b78583cf09bab7e420d2dc6c5605a4f86785a1
+tar xzf absl.tgz
+absl=$PWD/abseil-cpp-20250814.1
 tar xzf m.tgz
-tar xzf p.tgz
-unzip -oq c.zip bin/protoc
+tar xzf p37.tgz
+unzip -oq c37.zip bin/protoc
 src=$PWD/mosh-1.4.0/src
-pb=$PWD/protobuf-3.21.12
+pb=$PWD/protobuf-37.1
 bin/protoc -I "$src/protobufs" --cpp_out="$src/protobufs" "$src"/protobufs/*.proto
 cd "$src"
 cat > config.h <<'CONFIG'
@@ -48,7 +52,6 @@ files=(crypto/{base64,crypto,ocb_internal}.cc network/*.cc frontend/terminalover
 for f in terminal/*.cc; do [[ $f == terminal/terminaldisplayinit.cc ]] || files+=("$f"); done
 native_count=${#files[@]}
 files+=(protobufs/*.pb.cc)
-while read -r f; do files+=("$pb/src/$f"); done < <(sed -n 's/.*SOURCE_DIR}\/src\/\([^ ]*\.cc\).*/\1/p' "$pb/cmake/libprotobuf-lite.cmake")
 case "$1" in
     aarch64-apple-darwin) sdk=macosx; triple=arm64-apple-macos13 ;;
     aarch64-apple-ios) sdk=iphoneos; triple=arm64-apple-ios17.0 ;;
@@ -57,10 +60,33 @@ case "$1" in
 esac
 out="$MOTH_MOSH_DIR/$1"
 mkdir -p "$out"
+platform=(-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
+if [[ "$sdk" != macosx ]]; then
+    platform=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0)
+fi
+# Let CMake quote the mapping as one compiler argument, including spaces.
+cat > "$out/paths.cmake" <<'CMAKE'
+add_compile_options("-ffile-prefix-map=$ENV{MOTH_MOSH_DIR}=.")
+CMAKE
+# Use only the pinned sources, even if a host Abseil installation exists.
+cmake -S "$pb" -B "$out/runtime" "${platform[@]}" \
+    -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT="$(xcrun --sdk "$sdk" --show-sdk-path)" \
+    -DCMAKE_CXX_STANDARD=17 -DCMAKE_BUILD_TYPE=Release -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+    -DCMAKE_DISABLE_FIND_PACKAGE_absl=ON -DFETCHCONTENT_SOURCE_DIR_ABSL="$absl" \
+    -DFETCHCONTENT_FULLY_DISCONNECTED=ON -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_INSTALL=OFF \
+    -Dprotobuf_BUILD_PROTOC_BINARIES=OFF -Dprotobuf_BUILD_LIBPROTOC=OFF -Dprotobuf_WITH_ZLIB=OFF \
+    -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES="$out/paths.cmake"
+cmake --build "$out/runtime" --target libprotobuf-lite --parallel 5
+libraries=("$out/runtime/libprotobuf-lite.a" "$out/runtime/third_party/utf8_range/libutf8_validity.a")
+while IFS= read -r lib; do libraries+=("$lib"); done < <(
+    find "$out/runtime/_deps/absl-build" -name 'libabsl_*.a' | LC_ALL=C sort
+)
+cp "$absl/LICENSE" "$out/Abseil-LICENSE"
+cp "$pb/third_party/utf8_range/LICENSE" "$out/UTF8Range-LICENSE"
 # Include the upstream notices with each locally built slice.
 cp ../COPYING ../COPYING.iOS "$out/"
 cp "$pb/LICENSE" "$out/Protobuf-LICENSE"
-flags=(-target "$triple" -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" -std=c++17 -O2 -include atomic -I. -I{crypto,frontend,network,terminal,util,statesync,protobufs,include} -I"$pb/src")
+flags=(-target "$triple" -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" -std=c++17 -O2 -include atomic -I. -I{crypto,frontend,network,terminal,util,statesync,protobufs,include} -I"$pb/src" -I"$absl" -I"$pb/third_party/utf8_range" "-ffile-prefix-map=$MOTH_MOSH_DIR=." "-ffile-prefix-map=$root=.")
 compiler=$(xcrun --sdk "$sdk" -f clang++)
 objects=()
 pids=()
@@ -84,5 +110,12 @@ if grep -E '[[:space:]](_abort|_exit|___assert_rtn|__exit|__Exit|_quick_exit)$' 
     echo "Process termination reference in embedded Mosh" >&2
     exit 1
 fi
-xcrun libtool -static -o "$out/libmosh_core.a" "${objects[@]}"
-shasum -a 256 "$root/src/live/mosh_bridge.cc" "$root/scripts/mosh-core.sh" "$root/scripts/mosh-failures.py" | cut -d' ' -f1 > "$out/inputs.sha256"
+# Normalise member timestamps, ownership and permissions in the final archive.
+xcrun libtool -static -D -o "$out/libmosh_core.a" "${objects[@]}" "${libraries[@]}"
+# Bind the native slice to its target and inputs, without recording local paths.
+{
+    printf '%s\n' "$1"
+    /usr/bin/shasum -a 256 "$root/src/live/mosh_bridge.cc" "$root/scripts/mosh-core.sh" \
+        "$root/scripts/mosh-failures.py" "$out/libmosh_core.a" | cut -d' ' -f1
+} > "$out/inputs.sha256.tmp"
+mv "$out/inputs.sha256.tmp" "$out/inputs.sha256"

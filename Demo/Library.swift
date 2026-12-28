@@ -207,9 +207,15 @@ struct Hosts: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:compactHeight ? 6 : 16) {
-                    ViewThatFits(in:.horizontal) {
-                        HStack { entryPoints }.lineLimit(1)
-                        VStack(alignment:.leading) { entryPoints }
+                    Group {
+                        if typeSize.isAccessibilitySize {
+                            VStack(alignment:.leading) { entryPoints }
+                        } else {
+                            ViewThatFits(in:.horizontal) {
+                                HStack { entryPoints }.fixedSize(horizontal:false,vertical:true)
+                                VStack(alignment:.leading) { entryPoints }
+                            }
+                        }
                     }.font(.subheadline.weight(.semibold))
                     if let showTabs { openTabs(showTabs) }
                     if !groups.isEmpty { filters }
@@ -253,7 +259,7 @@ struct Hosts: View {
             }
             .background(Color(uiColor:.systemGroupedBackground))
             .navigationTitle("Servers")
-            .searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:"Server, user or folder")
+            .searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:typeSize.isAccessibilitySize ? nil : Text("Server, user or folder"))
             .toolbar {
                 ToolbarItem(placement:.topBarLeading) {
                     Menu {
@@ -352,9 +358,19 @@ struct Hosts: View {
     }
 
     @ViewBuilder private var entryPoints: some View {
-        Button("Quick Connect",systemImage:"bolt.fill",action:quickConnect).frame(minHeight:44)
+        Button(action:quickConnect) {
+            Label("Quick Connect",systemImage:"bolt.fill")
+                .fixedSize(horizontal:false,vertical:true)
+                .padding(.vertical,4)
+                .frame(minHeight:44).contentShape(Rectangle())
+        }
         Spacer(minLength:0)
-        Button("Discover Servers",systemImage:"network") { browsing = true }.frame(minHeight:44)
+        Button { browsing = true } label: {
+            Label("Discover Servers",systemImage:"network")
+                .fixedSize(horizontal:false,vertical:true)
+                .padding(.vertical,4)
+                .frame(minHeight:44).contentShape(Rectangle())
+        }
     }
 
     private var filters: some View {

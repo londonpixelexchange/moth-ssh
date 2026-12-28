@@ -18,6 +18,13 @@ pub struct Options {
     tmux_mode: u8,
 }
 
+// Tokio drains queued values after the sender is dropped. A closed tab
+// invalidates pending input and key installation requests immediately.
+async fn next_live<T>(receiver: &mut mpsc::Receiver<T>) -> Option<T> {
+    let value = receiver.recv().await?;
+    (!receiver.is_closed()).then_some(value)
+}
+
 enum Action {
     Resume,
     Input(Vec<u8>),
@@ -303,10 +310,13 @@ async fn run(
             .map_err(|_| -7)?;
         Ok((ssh, channel, tunnels, None))
     };
-    let (ssh, channel, _tunnels, bootstrap) =
-        tokio::time::timeout(Duration::from_secs(25 * count as u64), establish)
-            .await
-            .map_err(|_| -1)??;
+    let (ssh, channel, _tunnels, bootstrap) = tokio::select! {
+        biased;
+        _ = output.closed() => return Err(-7),
+        result = tokio::time::timeout(Duration::from_secs(25 * count as u64), establish) => {
+            result.map_err(|_| -1)??
+        }
+    };
     if let Some(token) = bootstrap {
         drop(channel);
         drop(ssh);
@@ -322,7 +332,7 @@ async fn run(
     }
     let (mut reader, writer) = channel.split();
     let send = async {
-        while let Some(action) = input.recv().await {
+        while let Some(action) = next_live(&mut input).await {
             match action {
                 Action::Input(data) => writer.data_bytes(data).await.map_err(|_| -7)?,
                 Action::Resize(w, h) => writer.window_change(w, h, 0, 0).await.map_err(|_| -7)?,
@@ -355,7 +365,7 @@ async fn run(
         Err(-7)
     };
     let install = async {
-        while let Some(line) = installs.recv().await {
+        while let Some(line) = next_live(&mut installs).await {
             let event =
                 tokio::time::timeout(Duration::from_secs(20), install_public_key(&ssh, &line))
                     .await
@@ -460,13 +470,16 @@ pub unsafe extern "C" fn moth_open_route(
                     .build()
                 {
                     runtime.block_on(async {
+                        let roaming = matches!(options.transport, 2 | 3);
                         let session = run(route, options, name, (cols,rows), installs, input, output.clone());
                         tokio::pin!(session);
                         tokio::select! {
-                            _=cancel=>{
-                                // A closed input channel gives roaming clients a short
-                                // opportunity to tell the peer to end its session.
-                                let _ = tokio::time::timeout(Duration::from_millis(400), session).await;
+                            biased;
+                            _ = cancel => {
+                                // Only roaming transports need time for a shutdown packet.
+                                if roaming {
+                                    let _ = tokio::time::timeout(Duration::from_millis(400), session).await;
+                                }
                             },
                             result=&mut session=>{
                                 let _=output.send((result.err().unwrap_or(-8),vec![])).await;
@@ -521,11 +534,126 @@ pub unsafe extern "C" fn moth_input_closed(handle: &Live) -> bool {
 
 #[cfg(test)]
 #[test]
+fn close_discards_buffered_actions_and_installations() {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (tx, mut input) = mpsc::channel(64);
+            let (installer, mut installs) = mpsc::channel(1);
+            let (_output, rx) = mpsc::channel(1);
+            let (_stop, cancel) = oneshot::channel();
+            let live = Box::new(Live {
+                tx,
+                installer: Some(installer),
+                rx,
+                _stop,
+            });
+            live.tx.try_send(Action::Resume).unwrap();
+            assert!(matches!(next_live(&mut input).await, Some(Action::Resume)));
+            for _ in 0..64 {
+                live.tx.try_send(Action::Input(vec![1])).unwrap();
+            }
+            live.installer
+                .as_ref()
+                .unwrap()
+                .try_send("fixture".into())
+                .unwrap();
+            unsafe { moth_close(Box::into_raw(live)) };
+            assert!(cancel.await.is_err());
+            assert!(next_live(&mut input).await.is_none());
+            assert!(next_live(&mut installs).await.is_none());
+        });
+}
+
+#[cfg(test)]
+#[test]
+fn close_releases_stalled_greeting_and_full_output_queue() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    server.set_nonblocking(true).unwrap();
+    let endpoint = Endpoint {
+        host: c"127.0.0.1".as_ptr(),
+        user: c"fixture".as_ptr(),
+        pin: c"".as_ptr(),
+        password: c"".as_ptr(),
+        identity: c"".as_ptr(),
+        port: server.local_addr().unwrap().port(),
+        policy: 0,
+    };
+    for transport in [0, 1].into_iter().cycle().take(16) {
+        let options = Options {
+            keepalive: 0,
+            et_port: 0,
+            transport,
+            tmux_mode: 0,
+        };
+        let ptr = unsafe { moth_open_route(&endpoint, 1, options, c"".as_ptr(), 80, 24) };
+        assert!(!ptr.is_null());
+        let live = unsafe { Box::from_raw(ptr) };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let socket = loop {
+            match server.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(e) => panic!("waiting for local connection: {e}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut stream = BufReader::new(socket);
+        if transport == 0 {
+            let mut greeting = String::new();
+            stream.read_line(&mut greeting).unwrap();
+            assert!(greeting.starts_with("SSH-2.0-"));
+            live.tx.try_send(Action::Resume).unwrap();
+            live.tx.try_send(Action::Resize(90, 30)).unwrap();
+        } else {
+            // Stop polling the display until the worker stalls on output.
+            use std::io::Write;
+            let socket = stream.get_mut();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            socket.write_all(&vec![b'a'; 17 * 16384]).unwrap();
+            while live.rx.len() < live.rx.max_capacity() {
+                assert!(
+                    Instant::now() < deadline,
+                    "worker did not fill output queue"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        unsafe { moth_close(Box::into_raw(live)) };
+        match stream.read(&mut [0; 1]) {
+            Ok(0) => (),
+            Err(e) if transport == 1 && e.kind() == std::io::ErrorKind::ConnectionReset => (),
+            other => panic!("local socket remained open or sent unexpected data: {other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn input_pressure_and_disconnect_are_distinct() {
     let (tx, input) = mpsc::channel(1);
     let (output, rx) = mpsc::channel(1);
     let (_stop, _cancel) = oneshot::channel();
-    let mut live = Live { tx, installer: None, rx, _stop };
+    let mut live = Live {
+        tx,
+        installer: None,
+        rx,
+        _stop,
+    };
     let write = || unsafe { moth_write(&live, b"a".as_ptr(), 1, 0, 0) };
     assert!(write());
     assert!(!write());
@@ -536,7 +664,10 @@ fn input_pressure_and_disconnect_are_distinct() {
     assert!(unsafe { moth_input_closed(&live) });
     let mut bytes = [0; 16384];
     let mut len = 0;
-    assert_eq!(unsafe { moth_poll(&mut live, bytes.as_mut_ptr(), &mut len) }, -7);
+    assert_eq!(
+        unsafe { moth_poll(&mut live, bytes.as_mut_ptr(), &mut len) },
+        -7
+    );
 }
 
 /// # Safety

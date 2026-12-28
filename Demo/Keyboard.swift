@@ -60,12 +60,35 @@ enum KeyColour: String, CaseIterable, Codable {
     case automatic = "Terminal", basalt = "Basalt", porcelain = "Porcelain"
     case ocean = "Lagoon", orchid = "Orchid", moss = "Moss", linen = "Linen", mono = "Silver"
 
+    var fixedColours: (base:Int,cap:Int,modifier:Int,text:Int,highlight:Int,secondary:Int)? {
+        switch self {
+        case .automatic: return nil
+        case .basalt: return (0x171920,0x383C46,0x242832,0xF6F4EC,0xFF9261,0xBCC9DE)
+        case .porcelain: return (0xD4D9DD,0xF8F9F9,0xBBC6CF,0x17293A,0x205DB5,0x354F6C)
+        case .ocean: return (0x0C202B,0x1D4154,0x112E3E,0xE8F7FD,0x68E8D0,0xA4D8EF)
+        case .orchid: return (0x231D37,0x44365E,0x33294A,0xFFF1FC,0xFFACCE,0xD7BFFF)
+        case .moss: return (0x14241F,0x2B463B,0x20332E,0xF2F5D9,0xD1ED85,0xABDDC3)
+        case .linen: return (0xE1D9C8,0xFAF4E7,0xCDBFA8,0x352D24,0x954422,0x574532)
+        case .mono: return (0x151516,0x323234,0x232325,0xFAFAFA,0xEFEFED,0xC6C6CB)
+        }
+    }
+
     static func luminance(_ rgb:Int) -> Double {
         func linear(_ shift:Int) -> Double {
             let value = Double((rgb >> shift) & 255) / 255
             return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055,2.4)
         }
         return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+    }
+
+    // Resolve the face before drawing the shadow so it cannot change the contrast.
+    static func darkFace(background:Int, tint:Int) -> Int {
+        func channel(_ shift:Int) -> Int {
+            let base = (background >> shift) & 255
+            let colour = (tint >> shift) & 255
+            return ((88 * base + 12 * colour + 50) / 100) << shift
+        }
+        return channel(16) | channel(8) | channel(0)
     }
 
     // The accent is user selectable. Keep the theme ink when it remains legible.
@@ -131,6 +154,7 @@ struct Board: Identifiable, Codable, Equatable {
     var topRowOrder: [String]?
     var grids: [String:[[String]]]?
     var symbolLabels: Bool?
+    var shiftedSymbols: Bool?
 
     var visibleShortcuts: [String] {
         guard showsShortcuts else { return [] }
@@ -189,13 +213,21 @@ struct Board: Identifiable, Codable, Equatable {
         if let repeatDelay { self.repeatDelay = min(800,max(200,repeatDelay)) }
         if let glideStep, ![8,14,22].contains(glideStep) { self.glideStep = nil }
 
-        let current = LayoutEdits(swaps:swaps,widths:widths,alternates:alternates).recovered(for:layout)
+        colours = colours?.filter {
+            ["Base","Letters","Controls","Accent","Text","Hints"].contains($0.key) && (0...0xffffff).contains($0.value)
+        }
+        let current = LayoutEdits(swaps:swaps,widths:widths,alternates:alternates)
+            .recovered(for:layout,grid:customGrid)
         swaps = current.swaps
         widths = current.widths
+        alternates = current.alternates
         if var saved = inactiveLayouts {
             for (key,edits) in saved {
-                guard let other = KeyboardLayout(rawValue:key) else { continue }
-                saved[key] = edits.recovered(for:other)
+                guard let other = KeyboardLayout(rawValue:key), other != layout else {
+                    saved[key] = nil
+                    continue
+                }
+                saved[key] = edits.recovered(for:other,grid:grids?[key])
             }
             inactiveLayouts = saved
         }
@@ -228,7 +260,7 @@ struct Board: Identifiable, Codable, Equatable {
         let alternates: [String:String]?
         // A swap sequence is a permutation. Keep complete cycles, including
         // longer rotations, without letting a broken chain hide a key.
-        func recovered(for layout:KeyboardLayout) -> Self {
+        func recovered(for layout:KeyboardLayout,grid:[[String]]?) -> Self {
             let letters = Set(layout.rows(symbols:false,shift:false)[2...4].joined()).subtracting(["⇧","⌫"])
             var valid = [String:String]()
             for start in letters where swaps[start] != nil {
@@ -239,7 +271,20 @@ struct Board: Identifiable, Codable, Equatable {
                 }
                 if key == start && visited.count > 1 { valid[start] = swaps[start] }
             }
-            return Self(swaps:valid,widths:widths?.mapValues { min(Board.maximumWeight,max(0.8,$0)) },alternates:alternates)
+            // Overrides address displayed positions, not the source slots
+            // carried by keys rearranged in a custom grid.
+            var positions = Set<String>()
+            if widths != nil || alternates != nil {
+                for (row,keys) in (grid ?? Board.slots(for:layout)).enumerated() {
+                    for column in keys.indices { positions.insert(Board.slot(row,column)) }
+                }
+            }
+            let sizes = widths?.filter { positions.contains($0.key) }
+                .mapValues { min(Board.maximumWeight,max(0.8,$0)) }
+            let symbols = alternates?.filter {
+                positions.contains($0.key) && Board.isPrintable($0.value) && Board.addable.contains($0.value)
+            }
+            return Self(swaps:valid,widths:sizes,alternates:symbols)
         }
         var isEmpty: Bool { swaps.isEmpty && widths?.isEmpty != false && alternates?.isEmpty != false }
     }
@@ -254,7 +299,7 @@ struct Board: Identifiable, Codable, Equatable {
         grid[5] = [0,1,3,7].map { slot(5,$0) }
         board.grids = [KeyboardLayout.qwerty.rawValue:grid]
         board.widths = ["0.0":1.5,"0.1":1.5,"0.2":2,"0.3":1.5,"5.0":1.8,"5.2":7]
-        board.alternates = ["4.1":".","4.2":",","4.3":"?","4.4":"!","4.5":"'","4.6":"/","4.7":"="]
+        board.shiftedSymbols = true
         board.changeLayout(layout)
         return board
     }
@@ -265,6 +310,27 @@ struct Board: Identifiable, Codable, Equatable {
         shell.shortcuts = ["^C","^D","^L","^R","|","~","$","[","]","home","end"]
         let minimal = Board(name:String(localized:"Minimal"),layout:layout,finish:.outline,colour:.automatic,radius:12,hints:false)
         return [initial,shell,minimal]
+    }
+
+    static func validName(_ name:String) -> Bool {
+        name.utf8.count <= 512 && name.count <= 32 &&
+        !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
+        !name.unicodeScalars.contains { $0.properties.isBidiControl ||
+            CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }
+    }
+
+    // Keep the copy number intact even when one grapheme spans hundreds of bytes.
+    static func numberedName(_ name:String, _ index:Int) -> String {
+        let suffix = " " + String(index)
+        var prefix = String(name.prefix(32 - suffix.count))
+        while prefix.utf8.count + suffix.utf8.count > 512 { prefix.removeLast() }
+        prefix = prefix.trimmingCharacters(in:.whitespacesAndNewlines)
+        return prefix.isEmpty ? String(index) : prefix + suffix
+    }
+
+    var exportFilename:String {
+        let safe = name.replacingOccurrences(of:"/",with:"-").replacingOccurrences(of:":",with:"-")
+        return safe.utf8.count <= 220 ? "Moth - " + safe : "Moth"
     }
 
     static func slot(_ row: Int, _ column: Int) -> String { "\(row).\(column)" }
@@ -304,7 +370,7 @@ struct Board: Identifiable, Codable, Equatable {
     static let functions = (1...12).map { "F" + String($0) }
     static let navigation = movement + functions
     static let chords = ["^A","^C","^D","^E","^K","^L","^R","^U","^W","^Z"]
-    static let punctuation = "()[]{}<>|\\~" + "\u{60}" + "'\"$:;=+*&_@!?#%,./-^"
+    static let punctuation = "()[]{}<>|\\~" + "\u{60}" + "'\"$:;=+*&_@!?#%,./-^£"
     static let available = chords + navigation + punctuation.map(String.init)
     static let arrows = ["←":"D", "↓":"B", "↑":"A", "→":"C"]
 
@@ -488,6 +554,11 @@ struct Board: Identifiable, Codable, Equatable {
                     if key == "#+=" { return "abc" }
                     guard Self.isPrintable(key) else { return key }
                     let value = alternate(row:r,column:c) ?? key
+                    if shiftedSymbols == true, layout == .qwerty, shift {
+                        if value == "=" { return "+" }
+                        if value == "'" { return "\"" }
+                        if "1234567890".contains(value), let shifted = KeyboardLayout.hint(for:value) { return shifted }
+                    }
                     return shift || caps ? (value == "ß" ? "ẞ" : value.uppercased()) : value
                 }
             }
@@ -575,7 +646,15 @@ struct Board: Identifiable, Codable, Equatable {
         }
         return defaultHint(row,column)
     }
+    private static let everydaySymbols = ["", "1234567890", "[]{}<>|\\\u{60}~", "-/:;()£&@", ".,?!'_="]
+        .map { $0.map(String.init) }
+
     private func defaultHint(_ row:Int,_ column:Int) -> String? {
+        if shiftedSymbols == true, layout == .qwerty, (1...4).contains(row) {
+            let keys = Self.everydaySymbols[row]
+            let index = column - (row == 4 ? 1 : 0)
+            return keys.indices.contains(index) ? keys[index] : nil
+        }
         if row == 5 {
             let keys = layout.rows(symbols:false,shift:false)[5]
             return keys.indices.contains(column) ? KeyboardLayout.hint(for:keys[column]) : nil
@@ -846,18 +925,31 @@ final class Boards: ObservableObject {
         let items: [Slot]
         let active: UUID?
         let fontRevision: Int?
-        enum CodingKeys: CodingKey { case items, active, fontRevision }
+        let symbolRevision: Int?
+        enum CodingKeys: CodingKey { case items, active, fontRevision, symbolRevision }
         init(from decoder:Decoder) throws {
             let values = try decoder.container(keyedBy:CodingKeys.self)
             items = try values.decode([Slot].self,forKey:.items)
             active = try? values.decode(UUID.self,forKey:.active)
             fontRevision = try values.decodeIfPresent(Int.self,forKey:.fontRevision)
+            symbolRevision = try values.decodeIfPresent(Int.self,forKey:.symbolRevision)
         }
     }
     private struct Archive: Encodable {
         var items: [Board]
         var active: UUID
         var fontRevision: Int?
+        var symbolRevision = 1
+    }
+
+    // Only the original Everyday grid used this pair. Leave user-defined
+    // positions and all other profile settings intact.
+    private static func updateEveryday(_ board: inout Board) {
+        guard board.layout == .qwerty, board.shiftedSymbols != true,
+              board.customGrid == Board.everyday().customGrid,
+              board.alternate(row:3,column:1) == "_",
+              board.alternate(row:4,column:6) == "/" else { return }
+        board.rearrangeSymbols(from:"3.1",to:"4.6",move:false)
     }
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -882,10 +974,13 @@ final class Boards: ObservableObject {
                 return updated
             }
             active = selected
+            if archive.symbolRevision == nil, archive.items.first?.board != nil {
+                Self.updateEveryday(&items[0])
+            }
             if readable.count != archive.items.count || archive.active == nil || recovered != beforeRecovery {
                 // Preserve the original until the user changes their profiles.
                 unreadableArchive = data
-            } else if archive.fontRevision == nil || selected != archive.active || recovered != readable {
+            } else if archive.symbolRevision == nil || archive.fontRevision == nil || selected != archive.active || recovered != readable {
                 persist()
             }
         } else {
@@ -906,9 +1001,7 @@ final class Boards: ObservableObject {
         let existing = Set(items.map { $0.name.lowercased() } + [board.name.lowercased()])
         var number = 2
         while true {
-            let suffix = " " + String(number)
-            let prefix = board.name.prefix(32 - suffix.count).trimmingCharacters(in:.whitespacesAndNewlines)
-            let candidate = prefix + suffix
+            let candidate = Board.numberedName(board.name,number)
             if !existing.contains(candidate.lowercased()) { return candidate }
             number += 1
         }
@@ -965,6 +1058,7 @@ struct KeyboardHistory {
 
     mutating func dragging(_ active:Bool,draft:Board) {
         if active {
+            guard dragStart == nil else { return }
             dragStart = draft
         } else if let start = dragStart {
             dragStart = nil
@@ -1018,26 +1112,11 @@ struct KeyboardTransfer:Codable {
         let file = try JSONDecoder().decode(Self.self,from:data)
         var board = file.keyboard
         guard file.format == "dev.getmoth.keyboard",file.version == 1,
-              board.macros == nil, !board.mono, board.name.count <= 32, board.name.utf8.count <= 512,
-              !board.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
-              !board.name.unicodeScalars.contains(where:{ $0.properties.isBidiControl || CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }),
-              (board.colours ?? [:]).allSatisfy({ ["Base","Letters","Controls","Accent","Text","Hints"].contains($0.key) && (0...0xffffff).contains($0.value) }),
-              board.inactiveLayouts?[board.layout.rawValue] == nil,
-              (board.inactiveLayouts ?? [:]).keys.allSatisfy({ KeyboardLayout(rawValue:$0) != nil }) else { throw invalid }
+              board.macros == nil, !board.mono, Board.validName(board.name) else { throw invalid }
+        // Local archives can be repaired. Exchanged files must already be
+        // valid, including overrides belonging to inactive keyboard layouts.
         board.recoverSettings()
         guard board == file.keyboard else { throw invalid }
-        // Check every saved layer, including layouts that are currently inactive.
-        for layout in KeyboardLayout.allCases {
-            var layer = board
-            layer.changeLayout(layout)
-            let rows = layer.rows(symbols:false,shift:false)
-            var slots = Set<String>()
-            for (r,row) in rows.enumerated() {
-                for c in row.indices { slots.insert(Board.slot(r,c)) }
-            }
-            guard (layer.widths ?? [:]).keys.allSatisfy(slots.contains),
-                  (layer.alternates ?? [:]).allSatisfy({ slots.contains($0.key) && Board.isPrintable($0.value) && Board.addable.contains($0.value) }) else { throw invalid }
-        }
         board.id = UUID()
         return board
     }

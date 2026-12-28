@@ -28,31 +28,40 @@ struct KeyPaint {
         }
     }
     init(_ scheme: KeyColour, terminal: Palette) {
-        if scheme == .automatic {
+        guard let colours = scheme.fixedColours else {
             base = terminal.paper
-            cap = terminal.text.opacity(0.15)
-            modifier = terminal.tint.opacity(0.15)
+            func darkFace(_ tint:Int) -> Ink {
+                Ink(UIColor(rgb:KeyColour.darkFace(background:terminal.background,tint:tint)))
+            }
+            cap = terminal.light ? .white : darkFace(terminal.foreground)
+            modifier = terminal.light ? terminal.paper : darkFace(terminal.accent)
             text = terminal.text
             highlight = terminal.tint
-            secondary = terminal.text.opacity(0.8)
+            secondary = terminal.text
             return
         }
-        let values: [Int]
-        switch scheme {
-        case .basalt, .automatic: values = [0x171920,0x383C46,0x242832,0xF6F4EC,0xFF9261,0xBCC9DE]
-        case .porcelain: values = [0xD4D9DD,0xF8F9F9,0xBBC6CF,0x17293A,0x205DB5,0x354F6C]
-        case .ocean: values = [0x0C202B,0x1D4154,0x112E3E,0xE8F7FD,0x68E8D0,0xA4D8EF]
-        case .orchid: values = [0x231D37,0x44365E,0x33294A,0xFFF1FC,0xFFACCE,0xD7BFFF]
-        case .moss: values = [0x14241F,0x2B463B,0x20332E,0xF2F5D9,0xD1ED85,0xABDDC3]
-        case .linen: values = [0xE1D9C8,0xFAF4E7,0xCDBFA8,0x352D24,0x954422,0x63503C]
-        case .mono: values = [0x151516,0x323234,0x232325,0xFAFAFA,0xEFEFED,0xC6C6CB]
-        }
-        let c = values.map { Ink(UIColor(rgb: $0)) }
-        (base,cap,modifier,text,highlight,secondary) = (c[0],c[1],c[2],c[3],c[4],c[5])
+        base = Ink(UIColor(rgb:colours.base))
+        cap = Ink(UIColor(rgb:colours.cap))
+        modifier = Ink(UIColor(rgb:colours.modifier))
+        text = Ink(UIColor(rgb:colours.text))
+        highlight = Ink(UIColor(rgb:colours.highlight))
+        secondary = Ink(UIColor(rgb:colours.secondary))
+    }
+}
+
+private struct KeyDepressed: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    var keyDepressed: Bool {
+        get { self[KeyDepressed.self] }
+        set { self[KeyDepressed.self] = newValue }
     }
 }
 
 struct Cap: ViewModifier {
+    @Environment(\.keyDepressed) var depressed
     let board: Board
     let paint: KeyPaint
     var utility = false
@@ -68,6 +77,12 @@ struct Cap: ViewModifier {
             .frame(width: max(1,width-4.5), height: max(1,height-(height < 40 ? 4 : 6)))
             .background {
                 shape.fill(fill)
+                    // Outline the pressed key without applying a colour filter to the glyph.
+                    .overlay {
+                        if depressed {
+                            shape.strokeBorder((active ? paint.accentInk : paint.text).opacity(0.6),lineWidth:2)
+                        }
+                    }
                     .overlay(shape.fill(LinearGradient(colors: [.white.opacity(raised && !active ? 0.08 : 0),.clear], startPoint: .top, endPoint: .bottom)))
                     .overlay(shape.strokeBorder(paint.text.opacity(outline ? 0.30 : raised ? 0.10 : 0), lineWidth: 0.8))
                     .background(shape.fill(.black.opacity(raised ? 0.34 : 0)).offset(y: 1.5))
@@ -155,6 +170,7 @@ struct Keys: View {
     @GestureState private var slide: Slide?
     @Environment(\.scenePhase) private var phase
 
+    @Environment(\.colorSchemeContrast) private var contrast
     let board: Board
     let palette: Palette
     var boardSelection: Binding<UUID?>?
@@ -192,7 +208,7 @@ struct Keys: View {
         }
         .coordinateSpace(name:keyboardSpace)
         .onPreferenceChange(KeyFrames.self) { frames = $0 }
-        .onChange(of:phase) { if phase != .active { reset() } }
+        .onChange(of:phase) { if phase != .active { reset(); pending = nil } }
         .environment(\.layoutDirection,.leftToRight)
         .padding(.horizontal, 4).padding(.vertical, 5)
         .background(paint.base.ignoresSafeArea(edges: .bottom))
@@ -389,7 +405,7 @@ struct Keys: View {
             } else {
                 Text(verbatim:key)
                     .transaction { $0.animation = nil }
-                    .font(board.legendFont(small ? 14 : (compact ? 20 : 22),weight:small ? .medium : .regular))
+                    .font(board.legendFont(small ? 14 : (compact ? 20 : 22),weight:contrast == .increased ? .semibold : .medium))
                     .padding(.top, Board.isPrintable(key) && !showingSymbols && board.hints && !compact ? 6 : 0)
             }
         }.minimumScaleFactor(0.6).lineLimit(1)
@@ -452,7 +468,7 @@ private struct FlickKey<Label: View>: View {
         let holdsAlternate = hold && alternate != nil && heldKey == nil
         let start = holdsAlternate ? touch?.primarySince : nil
         let showAlternate = alternate != nil && (zone == .alternate || (start != nil && heldSince == start))
-        label.brightness(zone == .outside ? 0 : 0.16)
+        label.environment(\.keyDepressed,zone != .outside)
             .overlay {
                 if zone != .outside && heldKey == nil && (preview || showAlternate) {
                     Text(showAlternate ? (alternate ?? primary) : primary).font(font).foregroundStyle(paint.accentInk)
@@ -499,7 +515,7 @@ private struct FlickKey<Label: View>: View {
 
 private struct KeyPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.brightness(configuration.isPressed ? 0.2 : 0)
+        configuration.label.environment(\.keyDepressed,configuration.isPressed)
     }
 }
 
@@ -520,7 +536,7 @@ private struct SpaceGlide<Label: View>: View {
         emit(stroke,arrow)
     }
     var body: some View {
-        label.brightness(down ? 0.15 : 0)
+        label.environment(\.keyDepressed,down)
             .repeatWhilePressed(active:down && !glide.moved,rate:rate,delay:delay) {
                 guard !glide.moved else { return }
                 sendGesture(nil)
@@ -550,7 +566,7 @@ private struct RepeatKey<Label: View>: View {
     @State private var heldKey: HeldKey?
 
     var body: some View {
-        label.brightness(down == true ? 0.18 : 0)
+        label.environment(\.keyDepressed,down == true)
             .gesture(DragGesture(minimumDistance:0).updating($down) { value,state,_ in
                 state = abs(value.translation.width) < 44 && abs(value.translation.height) < 44
             }.onEnded { value in

@@ -49,7 +49,9 @@ void moth_close(MothLive *);
 
 // 0 import OpenSSH, 1 Ed25519, 2-4 NIST 256/384/521, 5-6 RSA 3072/4096,
 // 7 ML-DSA-44+Ed25519, 8 ML-DSA-87+P384. Nonempty passphrase required.
-// Caller provides 65536, 16384 and 128 bytes respectively. Zero on success.
+// Caller provides 65536, 16384 and 128 bytes respectively, disjoint from
+// each other and the inputs. Both functions clear all three buffers before
+// writing a result. Zero on success, nonzero with cleared outputs on failure.
 int32_t moth_identity(uint8_t kind, const char *input, const char *password,
                       uint8_t *encrypted, uint8_t *public_key, uint8_t *fingerprint);
 

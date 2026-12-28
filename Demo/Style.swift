@@ -74,6 +74,13 @@ struct Preferences: View {
     @State private var filter = 0
     var tabTheme: Binding<String>? = nil
     var tabKeyboard: Binding<UUID?>? = nil
+    private static let privacyPolicy: String = {
+        guard let url = Bundle.main.url(forResource:"Privacy",withExtension:"txt"),
+              let text = try? String(contentsOf:url,encoding:.utf8) else {
+            return "https://getmoth.dev/ssh/privacy/"
+        }
+        return text
+    }()
     private var themeSelection: Binding<String> { tabTheme ?? $selected }
     let palette: Palette
     var body: some View {
@@ -81,6 +88,19 @@ struct Preferences: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     preview
+                    NavigationLink {
+                        ScrollView {
+                            Text(verbatim:Self.privacyPolicy)
+                                .frame(maxWidth:650,alignment:.leading)
+                                .textSelection(.enabled)
+                                .padding()
+                        }
+                        .navigationTitle("Privacy policy")
+                        .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        Label("Privacy policy",systemImage:"hand.raised")
+                            .frame(minHeight:44)
+                    }
                     NavigationLink {
                         AppIconPicker()
                     } label: {
@@ -125,7 +145,7 @@ struct Preferences: View {
             .foregroundStyle(palette.text)
             .tint(palette.tint)
             .navigationTitle("Appearance & input").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
+            .toolbar { Button("Done") { dismiss() }.tint(.primary) }
         }
     }
 
@@ -148,16 +168,31 @@ struct Preferences: View {
             .overlay(RoundedRectangle(cornerRadius: 15).stroke(palette.text.opacity(0.2)))
     }
 
+    private func settingRow<Value: View>(_ title: Text, @ViewBuilder value: () -> Value) -> some View {
+        ViewThatFits(in:.horizontal) {
+            HStack {
+                title.fixedSize(horizontal:true,vertical:false)
+                Spacer()
+                value().fixedSize(horizontal:true,vertical:false)
+            }
+            VStack(alignment:.leading,spacing:6) {
+                title
+                value()
+            }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal:false,vertical:true)
+            .frame(maxWidth:.infinity,alignment:.leading)
+        }
+    }
+
     var controls: some View {
         VStack(spacing: 9) {
             NavigationLink {
                 TerminalFontPicker(palette:palette)
             } label: {
                 HStack {
-                    Text("Terminal font")
-                    Spacer()
-                    Text(family.rawValue).lineLimit(1).minimumScaleFactor(0.7)
-                    Image(systemName:"chevron.right")
+                    settingRow(Text("Terminal font")) { Text(verbatim:family.rawValue) }
+                    Image(systemName:"chevron.right").accessibilityHidden(true)
                 }
             }
             Divider()
@@ -179,7 +214,10 @@ struct Preferences: View {
             NavigationLink {
                 CursorEditor(palette:palette)
             } label: {
-                HStack { Text("Cursor"); Spacer(); Text(LocalizedStringKey(cursor.rawValue)); Image(systemName:"chevron.right") }
+                HStack {
+                    settingRow(Text("Cursor")) { Text(LocalizedStringKey(cursor.rawValue)) }
+                    Image(systemName:"chevron.right").accessibilityHidden(true)
+                }
             }
             Divider()
             if let tabKeyboard {
@@ -196,9 +234,7 @@ struct Preferences: View {
                 KeyboardEditor(draft:boards.profile(for:tabKeyboard?.wrappedValue),palette:palette,tabKeyboard:tabKeyboard)
             }
             Divider()
-            HStack {
-                Text("New connections")
-                Spacer()
+            settingRow(Text("New connections")) {
                 Picker("Default security", selection: $policy) {
                     Text("Automatic").tag(0)
                     Text("PQ exchange").tag(1)

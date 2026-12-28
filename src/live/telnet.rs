@@ -152,7 +152,7 @@ pub(super) async fn run(
                 display(&output,&data).await?;
                 out=reply;
             }
-            action=input.recv()=>match action{
+            action=next_live(&mut input)=>match action{
                 Some(Action::Input(data))=>{
                     for (i,b) in data.iter().enumerate(){
                         escaped(&mut out,&[*b]);

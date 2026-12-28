@@ -16,12 +16,19 @@ requires an explicit restart. Mosh handles UDP roaming
 and Eternal Terminal uses its own replay protocol while the app is running.
 Telnet uses a separate plaintext connection without SSH authentication.
 
-The app imports the adjacent SwiftTerm package with iOS caret styling. UIKit handles display and input. At this stage SwiftTerm feeds
-still execute on the main thread. Profile rendering, parsing and idle timer
-cost before setting performance targets. The current terminal is intended
-for trusted hosts. Clipboard writes and automatic link opening are disabled.
-Graphics decoding limits, unsolicited control strings and application
-background handling still require review.
+The app imports the adjacent SwiftTerm package with iOS caret styling.
+UIKit handles display and input. Terminal feeds execute on the main thread.
+Server clipboard writes require per-session permission. Opening a web link
+requires a tap and destination review.
+
+SwiftTerm attaches OSC 8 targets only to printed cells. A terminal retains up
+to 8,192 distinct targets and 4 MiB of UTF-8 payloads, including parameters,
+with a 16 KiB limit per target. The memory used by the lookup table and cells
+is additional. At capacity the terminal checks for unused targets at most
+once every 30 seconds. Text still prints when a new target cannot be stored.
+History checkpoints keep their references when a terminal resets. The shared
+16-bit identifier space is finite. Released identifiers are never reassigned
+to a new destination while the process is running.
 
 The interactive client verifies SHA256 host fingerprints before user
 authentication. The route contains up to four jumps and a final server. Only
@@ -49,7 +56,7 @@ and commands. The SSH reconnect option retains authentication material in
 memory while the tab can reconnect. Each retry checks the same pinned route.
 Background execution is never assumed.
 
-Mosh defaults to the mosh-rs client feature and feeds rendered screen changes into
+The local development configuration defaults to the mosh-rs client feature and feeds rendered screen changes into
 SwiftTerm. Eternal Terminal uses a separate framed TCP connection with a
 bounded encrypted send history and the protocol 6 challenge exchange. Both
 use pinned SSH to bootstrap the remote helper. Neither persists transport
@@ -58,7 +65,7 @@ credentials or SSH forwarding.
 
 ## Upstream Mosh integration
 
-The experimental build uses `--no-default-features --features upstream-mosh`.
+The iOS release archive uses `--no-default-features --features upstream-mosh`.
 Each worker owns a C++ Mosh 1.4.0 transport and terminal, using the numeric
 peer of the authenticated SSH socket. The adapter renders server frames,
 repaints on resume and requests an upstream UDP port change when returning
@@ -70,14 +77,21 @@ Control sequences, multi-byte writes, resize and resume reset predictions.
 The engine waits for evidence of server echo before displaying predictions.
 It cannot know in advance about every remote change to terminal echo.
 
-On Apple Silicon with Xcode, Rust targets for macOS, iOS and iOS Simulator,
+On Apple Silicon with Xcode, CMake 3.31, Rust targets for macOS, iOS and iOS Simulator,
 and a local mosh-server, run `bash tests/upstream-mosh.sh "$out" "$UDID"`
 with an empty absolute scratch directory and a booted iPhone simulator.
-The script verifies pinned Mosh, Protobuf and protoc archives, builds all
+The script verifies pinned Mosh, Protobuf, protoc and Abseil archives.
+It builds Protobuf Lite from the same release as the generator, using
+the bundled utf8_range and pinned Abseil sources. It then builds all
 three libraries, links Swift probes and exercises concurrent sessions,
 adaptive echo, correction, hidden input, UDP recovery and close retries.
 Native tests cover invalid fragments, terminal messages and grid sizes.
+A silent loopback endpoint checks the full startup timeout and cancellation
+while input or display channels close with queued updates.
 The generated notices are confined to the output directory.
+Append `--interop` to run the OpenSSH policy checks on macOS and the
+simulator, then verify jump hosts and rekeying with the simulator route
+probe. These checks use temporary keys and loopback servers.
 
 When a tab closes, the worker discards queued UI input and continues
 ticking the Mosh shutdown handshake for up to 350 ms within its 400 ms
@@ -94,8 +108,7 @@ It cannot detect indirect termination, resource exhaustion or memory faults.
 
 Preserve `scripts/mosh-core.sh`, `scripts/mosh-failures.py`, the bridge,
 the matching source archives, licences and COPYING.iOS with the corresponding
-source. The upstream variant still needs on-device background and network
-handoff tests before replacing the default. Repeat the encryption inventory and notices
+source. Check background and network handoff on a physical device. Repeat the encryption inventory and notices
 check against the final linked application when changing backends.
 
 ## Transport decision
@@ -166,9 +179,8 @@ This check establishes source compatibility only.
   TerminalProtocols drag handling outside the shared core. Extract value
   types and codecs from Configuration, Profiles, Recording, Asciicast and
   TimeTravel separately from AppKit, persistence and export UI.
-* Wumpus Mono Pro includes static and variable fonts. FONT-PERMISSION
-  limits redistribution to Moth or a qualifying GPL fork. Resolve mobile
-  redistribution rights and version checks before bundling.
+* The mobile build includes four unmodified Wumpus Mono Pro faces.
+  See DISTRIBUTION.md and Wumpus-Licence.txt for their separate terms.
 
 First add explicit iOS package support and parity tests in a shared extraction.
 Run recorded byte streams through both builds and compare cells, cursor,
@@ -187,16 +199,28 @@ fallback. Six rejections covered a wrong passphrase, classical user under
 strict policy, wrong host pin, unauthorised identity, classical host under
 strict policy and classical-only exchange under hybrid policy.
 
-An earlier manual comparison of the previous dependency set with RustSec entries at
-6c06395c4661f1b5e775137d274fe4a5b7bab578 found no affected versions.
-The current dependency set needs a fresh advisory check.
+On 27 December 2026 the Cargo.lock snapshot with SHA-256
+`629cd3f2977005d287b86c64bc11627c20df2c2123106540fb2be0e82903f748`
+was checked against [RustSec](https://github.com/RustSec/advisory-db/tree/3efcfee55d810116c8a14adfd04077b56cf006b0).
+All 61 non-withdrawn package/version matches fell within patched or
+unaffected ranges. This covers both iOS feature sets. It excludes native
+C++ sources and does not detect unpublished issues. Repeat the review
+when the lockfile changes and before distribution.
 
 The simulator route probe passed server-initiated rekeying both directly
 and through two jump hosts. The destination forced a new exchange during
 96 KiB of output. The probe checked the payload and sent input on the same
 channel after receiving the exchange event.
 
-A physical iPhone run of the full suite, hostile input testing, Wi-Fi to
-cellular handoff, resource profiling,
-security and licensing review, and cross-application Keychain and CloudKit
-entitlement validation remain open.
+The native build uses Mosh 1.4.0, Protobuf Lite 37.1, Abseil 20250814.1
+and AWS-LC 5.16.0 through aws-lc-sys 0.48.0. The upstream advisory
+review on 27 December 2026 found no applicable published issue in these
+versions. Check the native dependencies separately from the Rust lockfile.
+SwiftTerm is a modified snapshot. Run tests/terminal-security.sh against
+the shared source when updating the snapshot.
+
+The device handoff check compares the remote shell PID and verifies input
+before and after switching from Wi-Fi to mobile data. A simulator UDP relay
+tests recovery from dropped traffic independently. Neither check measures
+battery life. Measure sustained workloads and background location recording
+on physical devices separately from idle memory and power samples.

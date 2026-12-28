@@ -9,6 +9,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
 parser.add_argument("--bundle", type=Path)
+parser.add_argument("--notices", type=Path, help="Generated software notices for this build")
 parser.add_argument("--derived-data", type=Path, help="Fresh Xcode build with Swift string extraction enabled")
 parser.add_argument("--mac-resources", type=Path)
 args = parser.parse_args()
@@ -59,9 +60,10 @@ if args.mac_resources:
     check(reference == languages, f"Locales differ from Mac: {reference ^ languages}")
 if args.bundle:
     check({p.stem for p in args.bundle.glob("*.lproj")} == languages, "Unexpected bundle locales")
-    for resource in ["SoftwareNotices.json","PrivacyInfo.xcprivacy","Themes.json","Symbols.txt","Theme-Notices.txt"]:
+    for resource in ["Privacy.txt","SoftwareNotices.json","PrivacyInfo.xcprivacy","Themes.json","Symbols.txt","Theme-Notices.txt"]:
         path = args.bundle / resource
-        check(path.is_file() and path.read_bytes() == (root / "Demo" / resource).read_bytes(),
+        source = args.notices if resource == "SoftwareNotices.json" and args.notices else root / "Demo" / resource
+        check(path.is_file() and path.read_bytes() == source.read_bytes(),
               f"Missing or changed resource {resource}")
     check((args.bundle / "Assets.car").is_file(), "Missing app assets")
     for name, table in tables.items():

@@ -16,7 +16,7 @@ fn prepare(
     password: &[u8],
     protection: &[u8],
 ) -> Option<(Zeroizing<String>, String, String)> {
-    if input.len() >= 65536 {
+    if input.len() >= SECRET_SIZE {
         return None;
     }
     let mut rng = key::safe_rng();
@@ -71,6 +71,20 @@ fn prepare(
     Some((encoded, public, fingerprint))
 }
 
+const SECRET_SIZE: usize = 65536;
+const PUBLIC_SIZE: usize = 16384;
+const FINGERPRINT_SIZE: usize = 128;
+
+// The caller may reuse its output buffers for successive imports. Clear the
+// entire previous result, including bytes beyond the next C string terminator.
+unsafe fn clear_outputs(secret: *mut u8, public: *mut u8, fp: *mut u8) {
+    unsafe {
+        secret.write_bytes(0, SECRET_SIZE);
+        public.write_bytes(0, PUBLIC_SIZE);
+        fp.write_bytes(0, FINGERPRINT_SIZE);
+    }
+}
+
 /// # Safety
 /// Two borrowed C strings and three disjoint writable buffers as specified in MothSSH.h.
 #[unsafe(no_mangle)]
@@ -83,6 +97,7 @@ pub unsafe extern "C" fn moth_identity(
     fp: *mut u8,
 ) -> i32 {
     if unsafe { CStr::from_ptr(password) }.to_bytes().is_empty() {
+        unsafe { clear_outputs(secret, public, fp) };
         return -1;
     }
     unsafe { moth_prepare_identity(kind, input, password, password, secret, public, fp) }
@@ -100,6 +115,7 @@ pub unsafe extern "C" fn moth_prepare_identity(
     public: *mut u8,
     fp: *mut u8,
 ) -> i32 {
+    unsafe { clear_outputs(secret, public, fp) };
     std::panic::catch_unwind(|| unsafe {
         let output_pass = CStr::from_ptr(protection).to_bytes();
         let bytes = CStr::from_ptr(input).to_bytes();
@@ -112,16 +128,15 @@ pub unsafe extern "C" fn moth_prepare_identity(
                 .join()
                 .ok()?
         })?;
-        for (v, dst, max) in [
-            (s.as_bytes(), secret, 65536),
-            (p.as_bytes(), public, 16384),
-            (f.as_bytes(), fp, 128),
+        if s.len() >= SECRET_SIZE || p.len() >= PUBLIC_SIZE || f.len() >= FINGERPRINT_SIZE {
+            return None;
+        }
+        for (value, dst) in [
+            (s.as_bytes(), secret),
+            (p.as_bytes(), public),
+            (f.as_bytes(), fp),
         ] {
-            if v.len() >= max {
-                return None;
-            }
-            std::ptr::copy_nonoverlapping(v.as_ptr(), dst, v.len());
-            *dst.add(v.len()) = 0;
+            std::ptr::copy_nonoverlapping(value.as_ptr(), dst, value.len());
         }
         Some(0)
     })

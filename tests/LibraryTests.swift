@@ -64,6 +64,17 @@ import Foundation
         }
         var approvedGateway = gateway
         approvedGateway.pin = "approvedGateway"
+        precondition(secrets[approvedGateway].isEmpty)
+        let route = Destination(host:"final.invalid",user:"demo",jumps:[gateway,keyed])
+        let offer = HostKeyOffer(route:route.hops + [route.target],index:0,fingerprint:approvedGateway.pin,endpoint:"gateway")
+        var editedRoute = route
+        editedRoute.hops[0].policy = 1
+        precondition(secrets.verify(offer,for:editedRoute) == nil && secrets[approvedGateway].isEmpty)
+        precondition(secrets.verify(offer,for:route)?.hops.first == approvedGateway)
+        precondition(secrets[gateway].isEmpty)
+        var changedPin = approvedGateway
+        changedPin.pin = "changed"
+        precondition(secrets[changedPin].isEmpty && secrets[editedRoute.hops[0]].isEmpty)
         secrets.retainMatching([keyed,approvedGateway])
         precondition(secrets[approvedGateway] == "fixture-password" && secrets[keyed] == "fixture-passphrase")
         let oldKeyed = keyed
@@ -100,6 +111,25 @@ import Foundation
         input.password = "login fixture"
         input.replaceKey()
         precondition(input.password.isEmpty && input.key == nil)
+        let account = Destination(host:"server.invalid",user:"caf\u{e9}",pin:"original")
+        for edit:(inout Destination) -> Void in [
+            { $0.host = "other.invalid" }, { $0.port = "2222" }, { $0.user = "other" },
+            { $0.user = "cafe\u{301}" }, { $0.pin = "different" }, { $0.policy = 1 },
+            { $0.identityID = UUID() }, { $0.mode = .mosh }
+        ] {
+            var changed = account
+            edit(&changed)
+            precondition(!account.sameConnection(changed))
+            input.replaceKey(with:bytes)
+            input.password = "fixture-passphrase"
+            input.prepareForEdit(from:account,to:changed)
+            precondition(input.password.isEmpty && input.key == nil)
+        }
+        var renamedAccount = account
+        renamedAccount.label = "New label"
+        input.password = "fixture-password"
+        input.prepareForEdit(from:account,to:renamedAccount)
+        precondition(input.password == "fixture-password")
         print("Quick Connect password and one-time key reset checks passed")
         let fixture = directory.appendingPathComponent("input")
         let header = Data("-----BEGIN OPENSSH PRIVATE KEY-----\n".utf8)
@@ -261,6 +291,20 @@ import Foundation
         precondition(!broken.issue.isEmpty && !broken.save(safe))
         try JSONEncoder().encode([safe]).write(to:partialURL)
         let intact = Library(storage:partialURL)
+        let aliasURL = directory.appendingPathComponent("library-alias")
+        try FileManager.default.createSymbolicLink(at:aliasURL,withDestinationURL:partialURL)
+        let linkedLibrary = Library(storage:aliasURL)
+        precondition(!linkedLibrary.loaded && linkedLibrary.hosts.isEmpty && !linkedLibrary.save(safe))
+        let sparseURL = directory.appendingPathComponent("oversized-library")
+        try Data().write(to:sparseURL)
+        let sparseFile = try FileHandle(forWritingTo:sparseURL)
+        let oversizedLength = UInt64(LocalArchive.library.limit + 1)
+        try sparseFile.truncate(atOffset:oversizedLength)
+        try sparseFile.close()
+        let oversizedLibrary = Library(storage:sparseURL)
+        precondition(!oversizedLibrary.loaded && !oversizedLibrary.issue.isEmpty && !oversizedLibrary.save(safe))
+        let attrs = try FileManager.default.attributesOfItem(atPath:sparseURL.path)
+        precondition((attrs[.size] as? NSNumber)?.uint64Value == oversizedLength)
         var collision = safe
         collision.address.label = "Other"
         precondition(!intact.importHosts([collision]))

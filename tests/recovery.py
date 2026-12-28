@@ -5,6 +5,9 @@ from threading import Event, Thread
 if os.getuid()==0: raise SystemExit("Use an unprivileged account")
 device=sys.argv[1]
 plain="--plain" in sys.argv
+vault=os.environ.get("MOTH_RECOVERY_VAULT","")
+if vault and (not plain or vault not in ("keychain","passphrase")):
+    raise SystemExit("Use keychain or passphrase with --plain")
 # Optional repeated foreground transitions on the same disposable plain SSH shell.
 cycles=int(os.environ.get("MOTH_RECOVERY_CYCLES","1"))
 background=int(os.environ.get("MOTH_BACKGROUND_SECONDS","3"))
@@ -63,7 +66,12 @@ exec {' '.join(tmux) if not plain else ''} attach-session -t "=$name"
         wrapper.write_text(f"""#!/bin/bash
 test -z "$SSH_ORIGINAL_COMMAND" || {{ echo unexpected >> {root}/attach; exit 1; }}
 stty size > "{root}/startup-grid" || exit 1
-stty raw -echo || exit 1
+stty raw -echo icrnl || exit 1
+if [ -n "{vault}" ]; then
+    # Compare the received line as data. Never run client-supplied text.
+    IFS= read -r -t 15 initial || exit 5
+    [[ "$initial" == 'printf x >> .moth-initial-test' ]] || exit 6
+fi
 echo $$ >> {root}/attach
 printf '\\033[35m\\033[45;30m demo \\033[0;35m\\033[0m $ '
 # Ask for a different cursor position after each foreground transition.
@@ -128,6 +136,8 @@ ForceCommand cd {root} && exec {wrapper}
     env=dict(os.environ,SIMCTL_CHILD_MOTH_LOCAL_PIN=pin,SIMCTL_CHILD_MOTH_LOCAL_USER=user,
              SIMCTL_CHILD_MOTH_LOCAL_PORT=port,SIMCTL_CHILD_MOTH_TEST_ID=token,
              SIMCTL_CHILD_MOTH_TEST_CLASSIC="1",SIMCTL_CHILD_MOTH_TEST_TMUX="auto")
+    env.pop("SIMCTL_CHILD_MOTH_TEST_VAULT",None)
+    if vault:env["SIMCTL_CHILD_MOTH_TEST_VAULT"]=vault
     if plain:env.pop("SIMCTL_CHILD_MOTH_TEST_TMUX")
     sim("launch","--terminate-running-process",device,bundle,*sys.argv[sys.argv.index("--args")+1:] if "--args" in sys.argv else [],env=env)
     conn=accept()
@@ -142,6 +152,9 @@ ForceCommand cd {root} && exec {wrapper}
         raise RuntimeError(f"Terminal did not report cursor position {position}")
     if plain:
         round_trip(0)
+        if vault:
+            assert not temp.exists(), "Fixture input file was retained"
+            print(f"{vault} login and initial command verified",flush=True)
         rows,columns=map(int,(root/"startup-grid").read_text().split())
         corner=(root/"corner").read_text()
         assert corner==f"\033[{rows};{columns}", f"PTY started at {columns}×{rows}, visible corner {corner!r}"
@@ -181,7 +194,17 @@ ForceCommand cd {root} && exec {wrapper}
     assert (root/"attach").read_text().splitlines()==["new "+name,"attach "+name]
     assert record["port"]==port
     assert not ({"password","key","initialCommand","passphrase"} & set(record))
-    if "--missing" in sys.argv:
+    if "--flapping" in sys.argv:
+        # A short-lived successful attachment must not reset the retry count.
+        for count in (3,4):
+            reconnected.shutdown(socket.SHUT_RDWR)
+            reconnected=accept()
+            assert pane(count)==original
+        reconnected.shutdown(socket.SHUT_RDWR)
+        assert not select.select([sock],[],[],6)[0], "Automatic retry budget exceeded"
+        assert (root/"attach").read_text().splitlines()==["new "+name]+["attach "+name]*3
+        print("Repeated interruptions stopped after three automatic attachments",flush=True)
+    elif "--missing" in sys.argv:
         sim("launch",device,"com.apple.Preferences")
         time.sleep(2)
         reconnected.shutdown(socket.SHUT_RDWR)

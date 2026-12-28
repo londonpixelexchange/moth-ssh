@@ -32,7 +32,7 @@ struct ArchiveSlot<Item:Decodable & Identifiable>: Decodable where Item.ID == UU
     }
 }
 
-struct JumpHost: Codable, Equatable, Identifiable {
+struct JumpHost: Codable, Hashable, Identifiable {
     var id = UUID()
     var host = ""
     var user = ""
@@ -43,6 +43,10 @@ struct JumpHost: Codable, Equatable, Identifiable {
     var title: String { "\(user)@\(host) · \(port)" }
     var connectionHost: String { IPv6Literal.canonical(host) ?? host }
     var endpoint: String { connectionHost.lowercased() + ":" + String(UInt16(port) ?? 0) }
+    func sameLogin(as other:JumpHost) -> Bool {
+        endpoint == other.endpoint && user.utf8.elementsEqual(other.user.utf8) &&
+            pin == other.pin && policy == other.policy && identityID == other.identityID
+    }
     static func validField(_ value:String) -> Bool {
         !value.isEmpty && !value.unicodeScalars.contains {
             $0.properties.isWhitespace || $0.properties.generalCategory == .control
@@ -72,9 +76,13 @@ enum ImportFile {
         }
         let file = try FileHandle(forReadingFrom:url)
         defer { try? file.close() }
-        return try collect(limit:limit) { buffer in
+        return try readDescriptor(file.fileDescriptor,limit:limit)
+    }
+
+    fileprivate static func readDescriptor(_ descriptor:Int32,limit:Int) throws -> Data {
+        try collect(limit:limit) { buffer in
             while true {
-                let n = Darwin.read(file.fileDescriptor,buffer.baseAddress!,buffer.count)
+                let n = Darwin.read(descriptor,buffer.baseAddress!,buffer.count)
                 if n < 0 && errno == EINTR { continue }
                 guard n >= 0 else { throw CocoaError(.fileReadUnknown) }
                 return n
@@ -101,6 +109,50 @@ enum ImportFile {
             bytes.resetBytes(in:bytes.indices)
             throw error
         }
+    }
+}
+
+// App-owned archives are replaced atomically. Check the opened file before
+// allocating storage, and never traverse a directory when clearing history.
+enum LocalArchive {
+    case library, history
+    var limit:Int { self == .library ? 64 * 1024 * 1024 : 1024 * 1024 }
+
+    func read(_ url:URL) throws -> Data {
+        let fd = Darwin.open(url.path,O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+        guard fd >= 0 else {
+            throw CocoaError(errno == ENOENT ? .fileReadNoSuchFile : .fileReadUnknown)
+        }
+        defer { Darwin.close(fd) }
+        var info = stat()
+        guard fstat(fd,&info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size >= 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        guard info.st_size <= limit else { throw CocoaError(.fileReadTooLarge) }
+        let data = try ImportFile.readDescriptor(fd,limit:Int(info.st_size))
+        guard data.count == info.st_size else { throw CocoaError(.fileReadCorruptFile) }
+        return data
+    }
+
+    private static func exists(_ url:URL) throws -> Bool {
+        var info = stat()
+        if lstat(url.path,&info) != 0 {
+            if errno == ENOENT { return false }
+            throw CocoaError(.fileReadUnknown)
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadCorruptFile) }
+        return true
+    }
+
+    func write(_ data:Data,to url:URL,options:Data.WritingOptions) throws {
+        guard data.count <= limit else { throw CocoaError(.fileWriteUnknown) }
+        _ = try Self.exists(url)
+        try data.write(to:url,options:options.union(.atomic))
+    }
+
+    static func clear(_ url:URL) throws {
+        guard try exists(url) else { return }
+        guard unlink(url.path) == 0 || errno == ENOENT else { throw CocoaError(.fileWriteUnknown) }
     }
 }
 
@@ -140,6 +192,10 @@ struct LoginInput {
     var password = ""
     private(set) var key: Data?
 
+    mutating func prepareForEdit(from old:Destination,to new:Destination) {
+        if old.mode != new.mode || !old.target.sameLogin(as:new.target) { replaceKey() }
+    }
+
     mutating func replaceKey(with data: Data? = nil) {
         // A key passphrase must never become a login password, or vice versa.
         password = ""
@@ -152,31 +208,36 @@ struct LoginInput {
 // Check the account at read time, even before SwiftUI delivers a change callback.
 struct JumpSecrets {
     private struct Entry {
-        let endpoint: String
-        let user: String
-        let identity: UUID?
+        let node: JumpHost
         let value: String
-
-        func matches(_ hop:JumpHost) -> Bool {
-            endpoint == hop.endpoint && user == hop.user && identity == hop.identityID
-        }
     }
     private var entries: [UUID:Entry] = [:]
 
     subscript(hop:JumpHost) -> String {
         get {
-            guard let entry = entries[hop.id], entry.matches(hop) else { return "" }
+            guard let entry = entries[hop.id], entry.node.sameLogin(as:hop) else { return "" }
             return entry.value
         }
         set {
             entries[hop.id] = newValue.isEmpty ? nil :
-                Entry(endpoint:hop.endpoint,user:hop.user,identity:hop.identityID,value:newValue)
+                Entry(node:hop,value:newValue)
         }
+    }
+
+    // Only explicit approval of the current offer may carry a password
+    // across a fingerprint change. Manual edits invalidate it immediately.
+    mutating func verify(_ offer:HostKeyOffer, for destination:Destination) -> Destination? {
+        guard let updated = offer.verified(destination) else { return nil }
+        if destination.hops.indices.contains(offer.index) {
+            let value = self[destination.hops[offer.index]]
+            self[updated.hops[offer.index]] = value
+        }
+        return updated
     }
 
     mutating func retainMatching(_ hops:[JumpHost]) {
         entries = entries.filter { id,entry in
-            hops.contains { $0.id == id && entry.matches($0) }
+            hops.contains { $0.id == id && entry.node.sameLogin(as:$0) }
         }
     }
 }
@@ -194,8 +255,7 @@ struct HostKeyOffer: Equatable {
               route[index].pin.isEmpty, route.count == destination.hops.count + 1 else { return nil }
         let current = destination.hops + [destination.target]
         guard zip(route,current).allSatisfy({ old,new in
-            old.endpoint == new.endpoint && old.user == new.user && old.pin == new.pin &&
-            old.policy == new.policy && old.identityID == new.identityID
+            old.sameLogin(as:new)
         }) else { return nil }
         var copy = destination
         if index == copy.hops.count { copy.pin = fingerprint }
@@ -204,7 +264,7 @@ struct HostKeyOffer: Equatable {
     }
 }
 
-struct Destination: Codable, Equatable {
+struct Destination: Codable, Hashable {
     var transport: Transport?
     var keepalive: Int?
     var reconnect: Bool?
@@ -297,7 +357,7 @@ struct Destination: Codable, Equatable {
         label = ""
     }
     mutating func changeQuickTarget(_ field: WritableKeyPath<Destination,String>, to value: String, inherited: Bool) {
-        guard self[keyPath:field] != value else { return }
+        guard !self[keyPath:field].utf8.elementsEqual(value.utf8) else { return }
         if inherited { detachInheritedLogin() }
         else { skipInitialCommand() }
         self[keyPath:field] = value
@@ -328,10 +388,7 @@ struct Destination: Codable, Equatable {
         guard sameRoute(other), target.endpoint == other.target.endpoint,
               user == other.user, automaticTmux == other.automaticTmux else { return false }
         if mode == .telnet { return true }
-        func sameAccess(_ a:JumpHost, _ b:JumpHost) -> Bool {
-            a.pin == b.pin && a.policy == b.policy && a.identityID == b.identityID
-        }
-        return sameAccess(target,other.target) && hops.elementsEqual(other.hops,by:sameAccess)
+        return target.sameLogin(as:other.target) && hops.elementsEqual(other.hops) { $0.sameLogin(as:$1) }
     }
     var title: String { (mode == .telnet ? "" : user + "@") + (label.isEmpty ? host : label) }
 }
@@ -357,7 +414,7 @@ struct SymbolSearch {
     }
 }
 
-struct ServerBadge: Codable, Equatable {
+struct ServerBadge: Codable, Hashable {
     var type = "Server"
     var colour = -1
     var variant = 0
@@ -369,7 +426,7 @@ struct ServerBadge: Codable, Equatable {
     var clear: Bool?
 }
 
-struct Host: Codable, Identifiable, Equatable {
+struct Host: Codable, Identifiable, Hashable {
     var id = UUID()
     var address: Destination
     var group = ""
@@ -568,14 +625,7 @@ final class Library: ObservableObject {
     @discardableResult func clearRecents() -> Bool {
         do {
             let file = try location.appendingPathExtension("recent")
-            do {
-                let values = try file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
-                guard values.isRegularFile == true && values.isSymbolicLink != true else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-                try FileManager.default.removeItem(at:file)
-            } catch CocoaError.fileNoSuchFile {}
-              catch CocoaError.fileReadNoSuchFile {}
+            try LocalArchive.clear(file)
             recents = []
             return true
         } catch {
@@ -602,7 +652,7 @@ final class Library: ObservableObject {
         let endpoint = DiscoveryEndpoint(address)
         guard savedProfiles(for:endpoint).isEmpty else { return }
         recents = [endpoint] + recents.filter { $0.id != endpoint.id }.prefix(19)
-        do { try JSONEncoder().encode(recents).write(to:recentFile,options:Self.archiveWriteOptions) }
+        do { try LocalArchive.history.write(JSONEncoder().encode(recents),to:recentFile,options:Self.archiveWriteOptions) }
         catch { issue = error.localizedDescription }
     }
 
@@ -672,13 +722,13 @@ final class Library: ObservableObject {
     init(storage:URL? = nil, defaults:UserDefaults = .standard) {
         self.storage = storage
         self.defaults = defaults
-        if rememberRecent, let recentFile, let data = try? Data(contentsOf:recentFile),
+        if rememberRecent, let recentFile, let data = try? LocalArchive.history.read(recentFile),
            let recent = try? DiscoveryEndpoint.recentEndpoints(data) {
             recents = recent
         }
         #if DEBUG && targetEnvironment(simulator)
         if storage == nil && ProcessInfo.processInfo.arguments.contains("-ServerPreview") {
-            let examples = [("Studio","macOS","Home"),("Archive","Storage","Home"),("Pi","Pi","Home"),("Gateway","Router","Home"),("Build","Ubuntu","Work"),("Containers","Docker","Work"),("Staging","Debian","Work"),("Metrics","Database","Work")]
+            let examples = [("Studio","Desktop","Home"),("Archive","Storage","Home"),("Edge","VM","Home"),("Gateway","Router","Home"),("Build","Linux","Work"),("Containers","Cloud","Work"),("Staging","Debian","Work"),("Metrics","Database","Work")]
             hosts = examples.enumerated().map { index,entry in
                 Host(address:Destination(host:entry.0.lowercased()+".local",user:"dev",label:entry.0),
                      group:entry.2,favourite:index == 0 || index == 4,
@@ -689,7 +739,7 @@ final class Library: ObservableObject {
         }
         #endif
         do {
-            let data = try Data(contentsOf:location)
+            let data = try LocalArchive.library.read(location)
             let entries: [ArchiveSlot<Host>]
             let decoder = JSONDecoder()
             if let snapshot = try? decoder.decode(FolderSnapshot.self,from:data) {
@@ -710,6 +760,8 @@ final class Library: ObservableObject {
             loaded = true
         } catch CocoaError.fileReadNoSuchFile {
             loaded = true
+        } catch CocoaError.fileReadTooLarge {
+            issue = CocoaError(.fileReadTooLarge).localizedDescription
         } catch CocoaError.fileReadCorruptFile, is DecodingError {
             issue = CocoaError(.fileReadCorruptFile).localizedDescription
         } catch { issue = String(localized:"Saved hosts could not be read. Unlock the device and reopen Moth.") }
@@ -862,7 +914,7 @@ final class Library: ObservableObject {
             let encoder = JSONEncoder()
             let data = try names.isEmpty && hidden.isEmpty ? encoder.encode(updated) :
                 encoder.encode(FolderArchive(folders:names.sorted(),folded:hidden.sorted(),hosts:updated))
-            try data.write(to:location,options:Self.archiveWriteOptions)
+            try LocalArchive.library.write(data,to:location,options:Self.archiveWriteOptions)
             if let folders { savedFolders = folders }
             if hidden != foldedFolders { foldedFolders = hidden }
             hosts = updated

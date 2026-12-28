@@ -105,7 +105,9 @@ struct Workspace: View {
                       } : nil, select:{ leaveLibrary($0) })
             }
         }.environmentObject(tabs)
-            .environment(\.colorScheme, palette.light ? .light : .dark)
+            // Match UIKit presentation backgrounds to the SwiftUI palette.
+            // The system theme must continue to follow device appearance.
+            .preferredColorScheme(choice == "system" ? nil : (palette.light ? .light : .dark))
             .tint(palette.tint)
             .onChange(of:restore) { tabs.persist() }
             .alert("Could not update restored tabs",isPresented:$tabs.saveError) { Button("OK") {} }
@@ -174,6 +176,9 @@ struct FindBar: View {
     let close: () -> Void
     @State private var query = ""
     @State private var position = SearchPosition<TerminalSearchMatch>()
+    @State private var search: Task<Void, Never>?
+    @State private var pendingSteps = 0
+    @State private var scanning: String?
     @FocusState private var editing: Bool
     var body: some View {
         HStack(spacing:0) {
@@ -181,17 +186,10 @@ struct FindBar: View {
                 .textInputAutocapitalization(.never).autocorrectionDisabled().focused($editing)
                 .submitLabel(.search)
                 .onSubmit { find(1) }
-                .task(id:current && phase == .active ? query : nil) {
-                    guard current, phase == .active else { return }
-                    if !query.isEmpty && position.query != query {
-                        do { try await Task.sleep(for:.milliseconds(140)) } catch { return }
-                        // Return or a navigation button may already have searched.
-                        guard position.query != query else { return }
-                    }
-                    guard !Task.isCancelled else { return }
+                .onChange(of: current && phase == .active ? query : nil, initial: true) {
                     find(0)
                 }
-            Text(verbatim:position.query == query ? position.counter : "…")
+            Text(verbatim:position.query == query && scanning == nil ? position.counter : "…")
                 .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
             Group {
                 Button { find(-1) } label: {
@@ -206,16 +204,74 @@ struct FindBar: View {
             }
         }.labelStyle(.iconOnly).padding(.leading,12).padding(.trailing,4)
             .onChange(of:current,initial:true) { editing = current }
-            .onDisappear { wire.view?.selectNone() }
+            .onDisappear {
+                cancelSearch()
+                wire.view?.selectNone()
+            }
     }
-    func find(_ delta: Int) {
-        guard current, phase == .active, let terminal = wire.view else { return }
-        let result = terminal.getTerminal().find(query, limit: 1000)
-        guard let match = position.move(delta,query:query,matches:result.matches,truncated:result.truncated) else {
-            terminal.selectNone()
+
+    private func cancelSearch() {
+        search?.cancel()
+        search = nil
+        scanning = nil
+        pendingSteps = 0
+    }
+
+    private func find(_ delta: Int) {
+        if delta != 0, scanning == query {
+            pendingSteps += delta
             return
         }
-        terminal.revealSearchMatch(match)
+        cancelSearch()
+        guard current, phase == .active else { return }
+        let needle = query
+        if position.query != needle { wire.view?.selectNone() }
+        if needle.isEmpty {
+            position = SearchPosition()
+            return
+        }
+        pendingSteps = delta
+        search = Task { @MainActor in
+            defer {
+                // A replacement task owns the state once this one is cancelled.
+                if !Task.isCancelled {
+                    search = nil
+                    scanning = nil
+                    pendingSteps = 0
+                }
+            }
+            do {
+                if delta == 0 && position.query != needle {
+                    try await Task.sleep(for: .milliseconds(140))
+                }
+                try Task.checkCancellation()
+                guard let terminal = wire.view else { return }
+                scanning = needle
+                let model = terminal.getTerminal()
+                var retry = false
+                while !Task.isCancelled, wire.view === terminal, terminal.getTerminal() === model, query == needle {
+                    if let result = try await model.findIncrementally(needle, limit: 1000, allowOutput: retry) {
+                        guard !Task.isCancelled, wire.view === terminal,
+                              terminal.getTerminal() === model, query == needle else { return }
+                        if let match = position.move(pendingSteps, query: needle, matches: result.matches,
+                                                     truncated: result.truncated) {
+                            terminal.revealSearchMatch(match)
+                        } else {
+                            terminal.selectNone()
+                        }
+                        return
+                    }
+                    // Wait briefly for bursts. A continuously advancing log
+                    // gets a validated retry without needing a quiet interval.
+                    try await Task.sleep(for: .milliseconds(retry ? 750 : 140))
+                    retry = true
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                wire.view?.selectNone()
+            }
+        }
     }
 }
 

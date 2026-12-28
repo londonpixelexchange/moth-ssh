@@ -1,6 +1,7 @@
 """Simulator transport checks with temporary keys and loopback-only servers."""
 from pathlib import Path
 import threading
+import uuid
 import select
 import contextlib, os, pwd, shutil, socket, subprocess as sp, sys, tempfile, time, shlex
 if os.getuid()==0: raise SystemExit("Use an unprivileged account")
@@ -12,6 +13,70 @@ def listen():
     sock.listen()
     sock.settimeout(15)
     return sock
+
+mosh_cycles = int(os.getenv("MOTH_MOSH_CYCLES", "1"))
+mosh_background = int(os.getenv("MOTH_MOSH_BACKGROUND_SECONDS", "10"))
+if not (1 <= mosh_cycles <= 4 and 10 <= mosh_background <= 60):
+    raise SystemExit("Use 1–4 Mosh cycles and 10–60 background seconds")
+mosh_frames = 1 + 2 * mosh_cycles
+
+
+def launch_mosh_app(stack, root, port, pin):
+    """Use the same simulator fixture entry point as the SSH recovery test."""
+    bundle = "dev.getmoth.ssh.localdemo"
+    token = str(uuid.uuid4())
+    temp = Path(sp.check_output(["xcrun", "simctl", "get_app_container", device, bundle, "data"],
+                                text=True).strip()) / "tmp" / token
+    stack.callback(temp.unlink, missing_ok=True)
+    shutil.copyfile(root / "user", temp)
+    temp.chmod(0o600)
+    env = dict(os.environ, SIMCTL_CHILD_MOTH_TEST_ID=token, SIMCTL_CHILD_MOTH_TEST_CLASSIC="1",
+               SIMCTL_CHILD_MOTH_LOCAL_PORT=port, SIMCTL_CHILD_MOTH_LOCAL_PIN=pin,
+               SIMCTL_CHILD_MOTH_LOCAL_USER=user, SIMCTL_CHILD_MOTH_TEST_MOSH=str(mosh_cycles))
+    sp.run(["xcrun", "simctl", "launch", "--terminate-running-process", device, bundle],
+           env=env, check=True, stdout=sp.DEVNULL, timeout=20)
+    stack.callback(sp.run, ["xcrun", "simctl", "terminate", device, bundle], stderr=sp.DEVNULL)
+    return bundle
+
+
+def exercise_mosh_app(root, bundle, relay, upstream, remote, udp):
+    # Only the first frame is sent immediately. Later frames are generated
+    # after the blackout so the app cannot satisfy the test from scrollback.
+    client = None
+    for number in range(1, mosh_frames + 1):
+        background = number > 1 and number % 2 == 1
+        if number > 1:
+            previous = client
+            if background:
+                sp.run(["xcrun", "simctl", "launch", device, "com.apple.Preferences"],
+                       check=True, stdout=sp.DEVNULL, timeout=15)
+            # Exceed the client's eight-second waiting threshold.
+            until = time.monotonic() + (mosh_background if background else 10)
+            while time.monotonic() < until:
+                for source in select.select([relay, upstream], [], [], .1)[0]:
+                    source.recvfrom(65535)
+            upstream = udp()
+            if background:
+                sp.run(["xcrun", "simctl", "launch", device, bundle],
+                       check=True, stdout=sp.DEVNULL, timeout=15)
+                # Allow the app to observe the waiting state on foregrounding.
+                time.sleep(1)
+            (root / f"request-{number}").touch()
+        deadline = time.monotonic() + 30
+        while not (root / f"reply-{number}").exists():
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"No terminal response to Mosh frame {number}")
+            for source in select.select([relay, upstream], [], [], .1)[0]:
+                packet, address = source.recvfrom(65535)
+                if source is relay:
+                    client = address
+                    upstream.sendto(packet, remote)
+                elif address == remote and client:
+                    relay.sendto(packet, client)
+        if background and previous == client:
+            raise RuntimeError("Mosh client did not change its source port on resume")
+        print(f"Mosh app frame {number} displayed and acknowledged", flush=True)
+
 
 def run(mode):
     with contextlib.ExitStack() as stack:
@@ -47,7 +112,26 @@ def run(mode):
                 if fifo.exists() or server.poll()!=None: break
                 time.sleep(.05)
             command=f"env HOME={root} SHELL={shell} {shlex.quote(etdir)}/etterminal --serverfifo={fifo} --logdir={root}"
-        elif mode=="Mosh":
+        elif mode in ("Mosh", "MoshApp"):
+            if mode == "MoshApp":
+                shell.write_text(r"""#!/bin/bash
+set -eu
+cd "$HOME"
+stty raw -echo
+for n in FRAMES; do
+    if [ "$n" != 1 ]; then
+        until [ -f "request-$n" ]; do
+            [ -d "$HOME" ] || exit 1
+            sleep 0.1
+        done
+    fi
+    printf '\033[H\033[2Jframe-%s-ready' "$n"
+    IFS= read -r -n 1 -t 40 reply
+    test "$reply" = "$n"
+    touch "reply-$n"
+done
+sleep 1
+""".replace("FRAMES", " ".join(map(str, range(1, mosh_frames + 1)))))
             def udp():
                 udp_socket=stack.enter_context(socket.socket(socket.AF_INET,socket.SOCK_DGRAM))
                 udp_socket.bind(("127.0.0.1",0))
@@ -58,7 +142,8 @@ def run(mode):
             remote=spare.getsockname()
             spare.close()
             # Route the disposable server through a local network change.
-            command=(f"env HOME={root} LANG=en_US.UTF-8 MOSH_SERVER_NETWORK_TMOUT=20 "
+            timeout = mosh_background + 40 if mode == "MoshApp" else 20
+            command=(f"env HOME={root} LANG=en_US.UTF-8 MOSH_SERVER_NETWORK_TMOUT={timeout} "
                      f"{shutil.which('mosh-server')} new -i 127.0.0.1 -p {remote[1]} -c 256 -- {shell} "
                      f"| /usr/bin/sed 's/MOSH CONNECT {remote[1]} /MOSH CONNECT {relay.getsockname()[1]} /'")
         elif mode=="SSH":
@@ -75,7 +160,10 @@ DisableForwarding yes
 PermitUserRC no
 ForceCommand cd {root} && exec {command}
 """)
-        client=spawn(["xcrun","simctl","spawn",device,probe,user,port,pin,root/"user"],env=env,stdout=sp.PIPE,text=True)
+        if mode == "MoshApp":
+            bundle = launch_mosh_app(stack, root, port, pin)
+        else:
+            client=spawn(["xcrun","simctl","spawn",device,probe,user,port,pin,root/"user"],env=env,stdout=sp.PIPE,text=True)
         conn=stack.enter_context(sock.accept()[0])
         sock.close()
         if mode=="Telnet":
@@ -92,6 +180,9 @@ ForceCommand cd {root} && exec {command}
         else:
             spawn([shutil.which("sshd"),"-i","-e","-f",config],stdin=conn,stdout=conn,stderr=sp.DEVNULL)
             conn.close()
+        if mode == "MoshApp":
+            exercise_mosh_app(root, bundle, relay, upstream, remote, udp)
+            return
         if mode=="Mosh":
             # Once the server's first frame reaches the client, drop traffic
             # for two seconds and resume from a different UDP source port.

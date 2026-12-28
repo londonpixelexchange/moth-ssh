@@ -20,6 +20,9 @@ apache = next((Path(item["manifest_path"]).parent / "LICENSE-APACHE").read_text(
 app_terms = (root / "APP-STORE-EXCEPTION.md").read_text().strip()
 app_gpl = (root / "LICENSE").read_text().strip()
 groups[app_terms + "\n\n" + app_gpl].append("Moth SSH · GPL-3.0-or-later")
+if args.upstream_mosh and any(p["name"] == "mosh-rs" for p in metadata["packages"]):
+    raise SystemExit("Unexpected mosh-rs dependency in native notices")
+groups[(root / "DISTRIBUTION.md").read_text().strip()].append("Moth SSH · Source and assets")
 for item in sorted(metadata["packages"],key=lambda p:(p["name"],p["version"])):
     if item["id"] == metadata["resolve"]["root"]:
         continue
@@ -41,10 +44,36 @@ if args.upstream_mosh:
     for filename in ("COPYING", "COPYING.iOS"):
         groups[(src / filename).read_text().strip()].append("Mosh 1.4.0")
     ocb = (src / "src/crypto/ocb_internal.cc").read_text().splitlines()
-    groups["\n".join(line[2:] for line in ocb[3:17])].append("Mosh 1.4.0 · OCB")
-    groups[(args.upstream_mosh / "protobuf-3.21.12/LICENSE").read_text().strip()].append("Protobuf Lite 3.21.12")
+    first = ocb.index("/ Copyright (c) 2012 Ted Krovetz.")
+    last = ocb.index("/ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.", first)
+    groups["\n".join(line[2:] for line in ocb[first:last+1])].append("Mosh 1.4.0 · OCB")
+    for directory, label in (
+        ("protobuf-37.1", "Protobuf Lite 37.1"),
+        ("protobuf-37.1/third_party/utf8_range", "utf8_range"),
+        ("abseil-cpp-20250814.1", "Abseil 20250814.1"),
+    ):
+        groups[(args.upstream_mosh / directory / "LICENSE").read_text().strip()].append(label)
 
-swift = root.parent/"moth-app/Vendor/SwiftTerm/LICENSE"
+desktop = root.parent / "moth-app"
+fonts = desktop / "Moth/Resources/Fonts"
+for path, label in (
+    (desktop / "TRADEMARKS", "Moth"),
+    (root / "Demo/Theme-Notices.txt", "GitHub Colorblind"),
+    (fonts / "Wumpus-Licence.txt", "Wumpus Mono Pro"),
+    (root / "Demo/Fonts/IBM-Plex-Mono-LICENSE.txt", "IBM Plex Mono"),
+    (root / "Demo/Fonts/JetBrainsMono-LICENSE.txt", "JetBrains Mono"),
+    (root / "Demo/Fonts/Monaspace-LICENSE.txt", "Monaspace"),
+):
+    groups[path.read_text().strip()].append(label)
+nerd = fonts / "Nerd-Fonts-Licences"
+for path in sorted(nerd.rglob("*")):
+    if path.is_file() and path.name.startswith(("LICENSE", "OFL.txt", "Nerd-Fonts-LICENSE", "SOURCE.txt")):
+        label = "Moth Nerd Symbols Mono"
+        if path.parent != nerd:
+            label += " · " + path.parent.name
+        groups[path.read_text().strip()].append(label)
+
+swift = desktop / "Vendor/SwiftTerm/LICENSE"
 groups[swift.read_text().strip()].append("SwiftTerm")
 notices = [{"components":", ".join(packages),"text":text} for text,packages in groups.items()]
 path = args.output or root/"Demo/SoftwareNotices.json"

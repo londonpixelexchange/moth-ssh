@@ -8,7 +8,7 @@ with tempfile.TemporaryDirectory() as work:
     binary = Path(work) / "library-tests"
     for suite, sources in [
         ("LocationSampleTests", ["LocationSamples"]),
-        ("SessionMessageTests", ["SessionMessages"]),
+        ("SessionMessageTests", ["Servers", "SessionMessages"]),
         ("BellTests", ["Bells"]),
         ("CursorTests", ["CursorPaint"]),
         ("KeyboardTests", ["Keyboard"]),

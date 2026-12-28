@@ -7,6 +7,7 @@ struct KeyboardEditor: View {
     @Environment(\.verticalSizeClass) var vertical
     @Environment(\.horizontalSizeClass) var horizontal
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var phase
     @State var draft: Board
     let palette: Palette
     var tabKeyboard: Binding<UUID?>? = nil
@@ -18,6 +19,9 @@ struct KeyboardEditor: View {
     @State private var removingRow = false
     @State private var naming = false
     @State private var newName = ""
+    private var proposedName:String {
+        String(newName.trimmingCharacters(in:.whitespacesAndNewlines).prefix(32))
+    }
     @State private var duplicate = false
     @State private var picking = false
     @State private var editingSymbols = false
@@ -73,6 +77,10 @@ struct KeyboardEditor: View {
     var body: some View {
         editor
             .onChange(of:draft) { old,new in history.record(from:old,to:new) }
+            .onChange(of:phase) {
+                if phase != .active { history.dragging(false,draft:draft) }
+                if phase == .background { sample = "" }
+            }
             .disabled(reading)
             .overlay { if reading { ProgressView() } }
             .fileImporter(isPresented:$importing,allowedContentTypes:[.json]) { result in
@@ -82,7 +90,7 @@ struct KeyboardEditor: View {
                 }
             }
             .fileExporter(isPresented:$exporting,document:file,contentType:.json,
-                          defaultFilename:"Moth - " + draft.name.replacingOccurrences(of:"/",with:"-")) { result in
+                          defaultFilename:draft.exportFilename) { result in
                 file = nil
                 if case .failure(let error) = result { transferError = error.localizedDescription }
             }
@@ -119,6 +127,7 @@ struct KeyboardEditor: View {
                     keyboard
                 }
             }
+            .background(Color(uiColor:.systemBackground))
             .navigationTitle("Keyboards").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if vertical == .compact {
@@ -139,7 +148,7 @@ struct KeyboardEditor: View {
                     Button("Cancel") {
                         if hasEdits { pendingAction = .close }
                         else { dismiss() }
-                    }
+                    }.tint(.primary)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
@@ -149,7 +158,7 @@ struct KeyboardEditor: View {
                             boards.save(draft)
                         }
                         dismiss()
-                    }
+                    }.tint(.primary)
                 }
             }
             .sheet(item:$macro) { item in
@@ -163,8 +172,8 @@ struct KeyboardEditor: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Save") {
                     if duplicate { draft.id = UUID() }
-                    draft.name = String(newName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
-                }.disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    draft.name = proposedName
+                }.disabled(!Board.validName(proposedName))
             }
             .confirmationDialog("Delete \(draft.name)?", isPresented: $removing, titleVisibility: .visible) {
                 Button("Delete keyboard", role: .destructive) {
@@ -227,7 +236,10 @@ struct KeyboardEditor: View {
                 Button { mark = nil; sample = "" } label: {
                     Image(systemName: "xmark.circle.fill").frame(width:44,height:44).contentShape(Rectangle())
                 }.accessibilityLabel("Clear preview")
-            }.padding(.leading,12).padding(.trailing,4).frame(height:44)
+            }
+            .imageScale(.medium)
+            .font(.system(size:18))
+            .padding(.leading,12).padding(.trailing,4).frame(height:44)
                 .background(palette.paper,ignoresSafeAreaEdges:[])
             Keys(board: draft, palette: palette, swapMode: section == 1, sizing: sizing && section == 1, editingSymbols:editingSymbols && section == 1, marked: mark, pick: { key in
                 if sizing {
@@ -291,7 +303,7 @@ struct KeyboardEditor: View {
     }
 
     var controls: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        LazyVStack(alignment: .leading, spacing: 14) {
             profiles
             Picker("Edit", selection: $section) {
                 if vertical == .compact || typeSize.isAccessibilitySize {
@@ -312,14 +324,18 @@ struct KeyboardEditor: View {
                 Picker("Keycaps", selection: $draft.finish) {
                     ForEach(KeyFinish.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
                 }.pickerStyle(.segmented)
-                HStack {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment:.leading))
+                    : AnyLayout(HStackLayout())
+                layout {
                     Text("Corners")
                     Slider(value: $draft.radius, in: 2...18, step: 1, onEditingChanged:{ history.dragging($0,draft:draft) }).accessibilityLabel("Corner radius")
-                    Text(String(Int(draft.radius))).monospacedDigit().frame(width: 26)
+                    .onDisappear { history.dragging(false,draft:draft) }
+                    Text(String(Int(draft.radius))).monospacedDigit().fixedSize().frame(minWidth:26)
                 }
-                HStack {
+                layout {
                     Text("Key height")
-                    Spacer()
+                    if !typeSize.isAccessibilitySize { Spacer() }
                     Picker("Key height", selection: $draft.height) {
                         ForEach(KeyHeight.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
                     }.labelsHidden()
@@ -422,8 +438,10 @@ struct KeyboardEditor: View {
         }
     }
 
+    @ScaledMetric(relativeTo:.caption) private var swatchWidth: CGFloat = 74
+
     var swatches: some View {
-        LazyVGrid(columns:[GridItem(.adaptive(minimum:74,maximum:125),spacing:9)],spacing:10) {
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:min(170, max(74,swatchWidth))),spacing:9)],spacing:10) {
             ForEach(KeyColour.allCases,id:\.self) { colour in
                 let paint = KeyPaint(colour,terminal:palette)
                 let current = draft.colour == colour && (draft.colours ?? [:]).isEmpty
@@ -443,9 +461,9 @@ struct KeyboardEditor: View {
                         .overlay(RoundedRectangle(cornerRadius:11,style:.continuous)
                             .strokeBorder(current ? palette.tint : .secondary.opacity(0.25),lineWidth:current ? 2 : 0.5))
                         Text(LocalizedStringKey(colour.rawValue))
-                            .font(.caption.weight(current ? .semibold : .regular))
-                            .foregroundStyle(current ? palette.tint : .secondary)
-                            .lineLimit(1).minimumScaleFactor(0.75)
+                            .font(.caption.weight(current ? .bold : .medium))
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
                     }
                 }.buttonStyle(.plain)
                 .accessibilityLabel(LocalizedStringKey(colour.rawValue))
@@ -512,6 +530,7 @@ extension KeyboardEditor {
                 HStack {
                     Text("Width")
                     Slider(value:width,in:0.8...Board.maximumWeight,step:0.1, onEditingChanged:{ history.dragging($0,draft:draft) }).accessibilityLabel("Key width")
+                        .onDisappear { history.dragging(false,draft:draft) }
                     Text("\(width.wrappedValue,specifier:"%.1f")×").monospacedDigit()
                 }
                 HStack {
@@ -530,7 +549,8 @@ extension KeyboardEditor {
             }
             if Board.isPrintable(selected.key) {
                 let alt = draft.alternate(row:selected.row,column:selected.column) ?? selected.key
-                let symbols = Board.punctuation.map(String.init) + (draft.layout == .azerty ? "éèàçù".map(String.init) : [])
+                let symbols = Board.punctuation.map(String.init) + "1234567890".map(String.init) +
+                    (draft.layout == .azerty ? "éèàçù".map(String.init) : [])
                 if horizontal == .regular {
                     let paint = KeyPaint(draft,terminal:palette)
                     Text("Alternate symbol").font(.headline)

@@ -36,7 +36,7 @@ struct Client: View {
         let name = resolvedTitle ?? destination.title
         return wire.program.isEmpty ? name : name + " · " + wire.program
     }
-    @State private var exampleBadge = ServerBadge(type: "macOS")
+    @State private var exampleBadge = ServerBadge(type: "Desktop")
     @State private var cursorPreview = false
     @State private var iconPreview = false
     @State private var fontPreview = false
@@ -210,22 +210,23 @@ struct Client: View {
                     if searching { FindBar(wire: wire, current: current) { searching = false }.id(sessionID) }
                     let focused = current && phase == .active && wire.state.reservesKeyboard && !locations && !installingKey && !searching && !appearance && !editor && !inspector && !sessionPanel && wire.link == nil && wire.pendingPaste == nil && saving == nil
                     let acceptsKeys = focused && wire.ready
-                    Screen(wire: wire, native: systemKeys, focused: focused,
+                    Screen(wire: wire, native: systemKeys, focused: acceptsKeys,
                            palette: palette, size: size, cursor: cursor, blink: blink).id(sessionID)
                         .padding(.horizontal, 6).padding(.top, 6)
                         .overlay { BellEffect(pulse:wire.bellPulse, tint:palette.tint, current:current) }
                     if wire.state == .inactive && !wire.status.isEmpty { sessionFooter }
                     if keyboard && !searching && wire.state.reservesKeyboard {
+                        let inputGeneration = wire.generation
                         Keys(board: currentBoard, palette: palette, boardSelection: $boardID, applicationMode: {
                             wire.view?.getTerminal().applicationCursor == true
                         }, configure: { editor = true }, system: {
                             keyboard = false; systemKeys = true
                         }, send: { bytes in
-                            if acceptsKeys && wire.ready { wire.view?.send(bytes) }
+                            if acceptsKeys { wire.sendKeyboard(bytes,generation:inputGeneration) }
                         })
                         .disabled(!acceptsKeys)
                         // Drop held gestures and latched modifiers when the terminal loses focus.
-                        .id(currentBoard.id).id(acceptsKeys)
+                        .id(currentBoard.id).id(acceptsKeys).id(inputGeneration)
                     }
                 }.background(palette.paper.ignoresSafeArea())
                 .foregroundStyle(palette.text)
@@ -248,9 +249,9 @@ struct Client: View {
                 .sheet(isPresented: $inspector) { details.preferredColorScheme(sheetStyle) }
             } else { form }
         }.onAppear { setup() }
-        .onChange(of:current) { if !current { wire.pendingPaste = nil } }
+        .onChange(of:current) { if !current { wire.clearReviews() } }
         .onChange(of:phase) { _, value in
-            if value == .background { wire.pendingPaste = nil }
+            if value == .background { wire.clearReviews() }
             if active { wire.lifecycle(value) }
         }
         .onChange(of:boards.items.map(\.id)) { _, ids in
@@ -300,9 +301,7 @@ struct Client: View {
                 hostID = saved.id
                 boardID = saved.boardID
                 customTheme = saved.theme
-                if destination.identityID != saved.address.identityID {
-                    input.replaceKey()
-                }
+                input.prepareForEdit(from:destination,to:saved.address)
                 // Saving a key or startup command cannot change how the live shell opened.
                 if !active { destination = saved.address }
                 else if destination.target.endpoint == saved.address.target.endpoint && destination.user == saved.address.user {
@@ -333,7 +332,7 @@ struct Client: View {
             Button("Cancel", role: .cancel) { jumpSecrets = JumpSecrets(); input.replaceKey() }
             Button("I verified this fingerprint") {
                 guard current, offer.id == wire.offered?.id,
-                      let verified = offer.verified(destination) else { return }
+                      let verified = jumpSecrets.verify(offer,for:destination) else { return }
                 destination = verified
                 connect()
             }
@@ -409,12 +408,12 @@ struct Client: View {
                     }
                     if destination.mode != .telnet {
                     LiteralField(text: Binding(get: { destination.user }, set: { user in
-                        if user != destination.user {
+                        if !user.utf8.elementsEqual(destination.user.utf8) {
                             destination.changeQuickTarget(\.user, to:user, inherited:inheritedLogin)
                             restoredDraft = false
                             hostID = nil
                             destination.label = ""
-                            input.password = ""
+                            input.replaceKey()
                             problem = ""
                             tabs.forget(tab)
                         }
@@ -474,12 +473,12 @@ struct Client: View {
                 SessionSettings(destination:$destination)
                 if destination.mode != .telnet {
                 Section {
-                    Picker("SSH security", selection: $destination.policy) {
+                    Picker("SSH security", selection: loginSetting(\.policy)) {
                         Text("Automatic").tag(0)
                         Text("Require PQ exchange").tag(1)
                         Text("Require PQ authentication").tag(2)
                     }
-                    TextField("SHA256:…", text: $destination.pin, axis: .vertical)
+                    TextField("SHA256:…", text: loginSetting(\.pin), axis: .vertical)
                         .font(.footnote.monospaced())
                 } header: { Text("Host fingerprint") } footer: {
                     Text("Check this fingerprint against a trusted source. Leave it empty to inspect the server before signing in.")
@@ -544,6 +543,14 @@ struct Client: View {
         fileJob?.cancel()
         fileJob = nil
     }
+    private func loginSetting<Value:Equatable>(_ path:WritableKeyPath<Destination,Value>) -> Binding<Value> {
+        Binding(get:{ destination[keyPath:path] },set:{ value in
+            guard destination[keyPath:path] != value else { return }
+            input.replaceKey()
+            destination[keyPath:path] = value
+        })
+    }
+
     func address(_ path: WritableKeyPath<Destination, String>) -> Binding<String> {
         Binding(get: { destination[keyPath: path] }, set: {
             guard destination[keyPath: path] != $0 else { return }
@@ -605,7 +612,7 @@ struct Client: View {
         if ProcessInfo.processInfo.arguments.contains("-ServerPreview"), tabs.items.first?.id == tab { backToServers(tab,active) }
         if ProcessInfo.processInfo.arguments.contains("-ShortcutPreview"), tabs.items.first?.id == tab {
             Task { @MainActor in
-                let example = Host(address:Destination(host:"example.invalid",user:"demo",initialCommand:"tmux new-session -A -s main"),badge:ServerBadge(type:"macOS"))
+                let example = Host(address:Destination(host:"example.invalid",user:"demo",initialCommand:"tmux new-session -A -s main"),badge:ServerBadge(type:"Desktop"))
                 guard library.save(example) else { return }
                 defer { library.delete(example) }
                 guard let server = try? await ServerQuery().entities(for:[example.id]).first else { return }
@@ -655,6 +662,9 @@ struct Client: View {
                                 }.value
                                 defer { _ = Vault.delete(item.id) }
                                 guard try Vault.list().contains(where:{ $0.id == item.id }) else { throw Vault.Failure.storage }
+                                if protection == .keychain {
+                                    try await BackupSnapshot.checkRestoreFixture(keeping:item)
+                                }
                                 destination.identityID = item.id
                                 input.password = passphrase
                                 destination.initialCommand = "printf x >> .moth-initial-test"
@@ -666,7 +676,11 @@ struct Client: View {
                         }
                     } else {
                         input.replaceKey(with:data)
+                        let cycles = Int(args["MOTH_TEST_MOSH"] ?? "") ?? 0
+                        let moshFixture = (1...4).contains(cycles)
+                        if moshFixture { destination.mode = .mosh }
                         connect()
+                        if moshFixture && active { wire.checkMoshFixture(cycles:cycles) }
                     }
                 }
             }
@@ -801,6 +815,7 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
     var lastNotice = -Double.infinity
     var noticeID = UUID()
     var permissions = ServerPermissions()
+    var acceptsRemoteClipboard: Bool { ready && visible && !backgrounded && permissions.clipboard }
     var clipboardOffer = RemoteClipboard()
     var visible = false { didSet { if !visible { clipboardOffer = RemoteClipboard() } } }
     @Published var hasSelection = false
@@ -866,6 +881,35 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
     private var pathMonitor: NWPathMonitor?
     private var lastPath: NWPath?
 
+    #if targetEnvironment(simulator) && DEBUG
+    // Only the disposable loopback fixture starts this task. Confirm a fresh
+    // server frame in the terminal before sending each single-byte response.
+    @MainActor func checkMoshFixture(cycles:Int) {
+        guard (1...4).contains(cycles) else { return }
+        let frames = 1 + 2 * cycles
+        let expected = generation
+        Task { @MainActor [weak self] in
+            var round = 1
+            var waited = false
+            for _ in 0..<(900 * cycles + 300) {
+                try await Task.sleep(for: .milliseconds(100))
+                guard let self, self.generation == expected else { return }
+                if self.state == .waitingForNetwork { waited = true }
+                guard self.ready, !self.backgrounded, self.method == "Mosh",
+                      round == 1 || waited, let model = self.view?.getTerminal(),
+                      !model.find("frame-\(round)-ready", limit: 1).matches.isEmpty else { continue }
+                guard self.visible else { continue }
+                // A delayed key from another connection must not reach this shell.
+                self.sendKeyboard([0x78],generation:UUID())
+                self.sendKeyboard([UInt8(48 + round)],generation:expected)
+                if round == frames { return }
+                waited = false
+                round += 1
+            }
+        }
+    }
+    #endif
+
     private func watchMoshRoute() {
         let monitor = NWPathMonitor()
         pathMonitor = monitor
@@ -891,6 +935,7 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
         if phase == .background {
             guard !backgrounded else { return }
             backgrounded = true
+            view?.cancelPendingInput()
             clipboardOffer = RemoteClipboard()
             if let connection, ready, sshKeepalive {
                 drainSSH()
@@ -903,7 +948,10 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
             backgrounded = false
             retryPolicy.foreground()
             if let connection, ready || method == "Mosh" { _ = moth_resume(connection) }
-            else if retryable && remoteSession != nil { retry() }
+            else if retryable, retryPolicy.automaticDelay(hasRemoteSession:remoteSession != nil,
+                                                           backgrounded:backgrounded,immediate:true) == 0 {
+                retry()
+            }
         }
     }
 
@@ -928,10 +976,15 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
         retryable = true
         guard let delay = retryPolicy.automaticDelay(hasRemoteSession:remoteSession != nil,backgrounded:backgrounded) else { return }
         let expected = generation
+        let failure = status
         status = String(localized:"Reconnecting…")
         retryTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for:.seconds(delay)) } catch { return }
             guard !Task.isCancelled, let self, self.generation == expected, self.remoteSession != nil else { return }
+            guard self.retryPolicy.withinWindow() else {
+                self.status = failure
+                return
+            }
             self.retry()
         }
     }
@@ -1030,13 +1083,14 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
         closeTransport()
     }
     private func closeTransport() {
+        view?.cancelPendingInput()
         clipboardOffer = RemoteClipboard()
         messages = RemoteNotices()
         pathMonitor?.cancel()
         pathMonitor = nil
         lastPath = nil
         terminalResize = TerminalResize()
-        pendingPaste = nil
+        clearReviews()
         rejectedInputSize = nil
         LocationLog.shared.disconnected(generation)
         generation = UUID()
@@ -1098,7 +1152,10 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
                 plainFallback = true
                 continue
             case 7:
+                view.cancelPendingInput()
                 clipboardOffer = RemoteClipboard()
+                clearReviews()
+                messages = RemoteNotices()
                 state = .waitingForNetwork
                 status = String(localized:"Waiting for the network…")
                 continue
@@ -1177,8 +1234,20 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
         guard source === view, ready else { return }
         terminalResize.request(newCols,newRows)
     }
+    func clearReviews() {
+        if pendingPaste != nil { pendingPaste = nil }
+        if link != nil { link = nil }
+    }
+
+    // A held key may still have a queued callback when its SwiftUI view
+    // disappears. Terminal protocol replies use the delegate independently.
+    func sendKeyboard(_ bytes:[UInt8],generation expected:UUID) {
+        guard generation == expected, ready, visible, !backgrounded else { return }
+        view?.send(bytes)
+    }
+
     func requestPaste(from source:TerminalView) {
-        guard source === view, ready, visible, pendingPaste == nil,
+        guard source === view, ready, visible, !backgrounded, pendingPaste == nil,
               let raw = UIPasteboard.general.string, !raw.isEmpty else { return }
         guard raw.utf8.count <= TerminalInput.limit else { rejectedInputSize = raw.utf8.count; return }
         let paste = TerminalPaste(raw,generation:generation)
@@ -1187,7 +1256,7 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
     }
 
     func commitPaste(_ paste:TerminalPaste) {
-        guard ready, generation == paste.generation, let view else { return }
+        guard ready, !backgrounded, generation == paste.generation, let view else { return }
         let bytes = paste.bytes(bracketed:view.getTerminal().bracketedPasteMode)
         guard bytes.count <= TerminalInput.limit else { rejectedInputSize = bytes.count; return }
         view.selectNone()
@@ -1210,7 +1279,7 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}
     func requestOpenLink(source: TerminalView, link: String, params: [String:String]) {
-        guard source === view else { return }
+        guard source === view, !backgrounded else { return }
         self.link = SessionText.webLink(link)
     }
     func clipboardCopy(source: TerminalView, content: Data) {}
@@ -1245,6 +1314,11 @@ private struct PasteReview:View {
 }
 
 private final class RemoteTerminalView: TerminalView {
+    override var accessibilityValue: String? {
+        get { accessibleViewportText }
+        set { super.accessibilityValue = newValue }
+    }
+
     // SwiftTerm may request focus from a tap even when a search field owns input.
     weak var session:Wire?
     override func paste(_ sender:Any?) { session?.requestPaste(from:self) }
@@ -1288,6 +1362,11 @@ struct Screen: UIViewRepresentable {
     func makeCoordinator() -> Cache { Cache() }
     func makeUIView(context: Context) -> TerminalView {
         let terminal = RemoteTerminalView(frame: CGRect(x: 0, y: 0, width: 360, height: 360))
+        // Remote programs may send image bytes, never paths or local shared memory.
+        terminal.getTerminal().options.kittyGraphics.localMediaPolicy = []
+        terminal.isAccessibilityElement = true
+        terminal.accessibilityLabel = NSLocalizedString("Terminal", comment:"")
+        terminal.accessibilityTraits = .staticText
         terminal.session = wire
         terminal.terminalDelegate = wire
         terminal.resolveTextLink = SessionText.tappedLink
@@ -1299,6 +1378,7 @@ struct Screen: UIViewRepresentable {
         return terminal
     }
     func updateUIView(_ view: TerminalView, context: Context) {
+        guard wire.view === view else { return }
         wire.visible = focused
         let cache = context.coordinator
         if cache.view !== view {
@@ -1350,10 +1430,14 @@ struct Screen: UIViewRepresentable {
             cache.focused = focused
             if focused {
                 DispatchQueue.main.async { [weak view] in
-                    guard let view, view.window != nil, cache.view === view, cache.focused else { return }
+                    guard let view, view.window != nil, cache.view === view, cache.focused,
+                          (view as? RemoteTerminalView)?.session?.view === view else { return }
                     _ = view.becomeFirstResponder()
                 }
-            } else { _ = view.resignFirstResponder() }
+            } else {
+                view.cancelPendingInput()
+                _ = view.resignFirstResponder()
+            }
         }
         if native != (view.inputView == nil) {
             view.inputView = native ? nil : UIView(frame: .zero)
@@ -1365,9 +1449,13 @@ struct Screen: UIViewRepresentable {
         coordinator.focused = false
         (view as? RemoteTerminalView)?.acceptsFocus = false
         view.allowMouseReporting = false
+        if let wire = (view as? RemoteTerminalView)?.session, wire.view === view {
+            wire.visible = false
+        }
         (view as? RemoteTerminalView)?.session = nil
         view.terminalDelegate = nil
         if view.isFirstResponder { _ = view.resignFirstResponder() }
+        view.updateUiClosed()
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: TerminalView, context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions()
@@ -1571,16 +1659,12 @@ enum TerminalFonts {
 
 // All updates come from the main run loop, shared across connected SSH tabs.
 private final class LocationLog: NSObject, ObservableObject, CLLocationManagerDelegate {
-    struct Entry: Codable, Identifiable {
-        let id: UUID
-        let host: String
-        let date: Date
-        let latitude, longitude: Double
-    }
+    typealias Entry = ConnectionLocation
     static let shared = LocationLog()
     private static let preference = "ssh.locationHistory"
     @Published private(set) var enabled = UserDefaults.standard.bool(forKey:preference)
     @Published private(set) var entries = [Entry]()
+    @Published private(set) var storedHistory = false
     @Published private(set) var denied = false
     @Published private(set) var unavailable = false
     private var active = [UUID:String]()
@@ -1592,7 +1676,9 @@ private final class LocationLog: NSObject, ObservableObject, CLLocationManagerDe
 
     override init() {
         super.init()
-        if let data = try? Data(contentsOf:file), let saved = try? JSONDecoder().decode([Entry].self,from:data) {
+        // Keep Clear available even when no stored row can be displayed.
+        storedHistory = FileManager.default.fileExists(atPath:file.path)
+        if let data = try? LocalArchive.history.read(file), let saved = try? Entry.restore(data) {
             entries = saved
         }
         NotificationCenter.default.addObserver(self,selector:#selector(refresh),name:UIApplication.didBecomeActiveNotification,object:nil)
@@ -1603,12 +1689,13 @@ private final class LocationLog: NSObject, ObservableObject, CLLocationManagerDe
         UserDefaults.standard.set(value,forKey:Self.preference)
         refresh()
         if value, manager?.authorizationStatus == .notDetermined {
-            manager?.requestAlwaysAuthorization()
+            manager?.requestWhenInUseAuthorization()
         }
     }
 
     func connected(_ id:UUID,host:String) {
         active[id] = host
+        samples.connect(id)
         refresh()
     }
     func disconnected(_ id:UUID) {
@@ -1630,14 +1717,17 @@ private final class LocationLog: NSObject, ObservableObject, CLLocationManagerDe
         guard let manager else { return }
         let status = manager.authorizationStatus
         denied = enabled && (status == .denied || status == .restricted)
-        guard enabled, !active.isEmpty, status == .authorizedAlways || status == .authorizedWhenInUse else {
+        let shouldRun = LocationSamples.shouldRun(enabled:enabled, connected:!active.isEmpty,
+            authorized:status == .authorizedAlways || status == .authorizedWhenInUse,
+            foreground:UIApplication.shared.applicationState == .active, running:running)
+        guard shouldRun else {
             if running { manager.stopUpdatingLocation() }
             running = false
             unavailable = false
             samples.reset()
             return
         }
-        if !running && UIApplication.shared.applicationState == .active {
+        if !running {
             samples.reset()
             running = true
             manager.startUpdatingLocation()
@@ -1657,23 +1747,23 @@ private final class LocationLog: NSObject, ObservableObject, CLLocationManagerDe
         let now = Date()
         guard running, enabled, samples.valid(location,now:now) else { return }
         unavailable = false
-        let c = location.coordinate
-        let lat = (c.latitude*100).rounded()/100, lon = (c.longitude*100).rounded()/100
         var changed = false
         for (id,host) in active {
-            guard samples.accept(location,for:id,now:now) else { continue }
-            entries.insert(Entry(id:UUID(),host:host,date:Date(),latitude:lat,longitude:lon),at:0)
+            guard samples.accept(location,for:id,now:now),
+                  let entry = Entry(host:host,date:location.timestamp,coordinate:location.coordinate) else { continue }
+            entries.insert(entry,at:0)
             changed = true
         }
         if changed {
-            entries = Array(entries.prefix(100))
+            entries = Array(entries.prefix(Entry.limit))
             do {
                 var directory = folder
                 try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
                 var values = URLResourceValues()
                 values.isExcludedFromBackup = true
                 try directory.setResourceValues(values)
-                try JSONEncoder().encode(entries).write(to:file,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+                try LocalArchive.history.write(JSONEncoder().encode(entries),to:file,options:.completeFileProtectionUntilFirstUserAuthentication)
+                storedHistory = true
             } catch { unavailable = true }
         }
     }
@@ -1681,7 +1771,8 @@ private final class LocationLog: NSObject, ObservableObject, CLLocationManagerDe
     func clear() {
         samples.reset()
         do {
-            if FileManager.default.fileExists(atPath:file.path) { try FileManager.default.removeItem(at:file) }
+            try LocalArchive.clear(file)
+            storedHistory = false
             entries.removeAll()
         } catch { unavailable = true }
     }
@@ -1710,7 +1801,7 @@ private struct ConnectionLocations: View {
                         }
                     }
                 }
-                if log.entries.isEmpty {
+                if log.entries.isEmpty && !log.storedHistory {
                     ContentUnavailableView("No locations recorded",systemImage:"location.slash")
                 } else {
                     Button("Clear location history",role:.destructive) { clearing = true }

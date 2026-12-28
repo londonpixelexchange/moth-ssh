@@ -5,9 +5,8 @@ extension ServerBadge {
     var ink: Color? { foreground.map { Color(UIColor(rgb:$0)) } }
     var paper: Color? { background.map { Color(UIColor(rgb:$0)) } }
     static let types = [
-        ("macOS",""), ("Linux","\u{f17c}"), ("Ubuntu","\u{f31b}"), ("Debian","\u{f306}"),
-        ("Fedora","\u{f30a}"), ("Arch","\u{f303}"), ("FreeBSD","\u{f30c}"), ("Windows","\u{f17a}"),
-        ("Server","server.rack"), ("Cloud","cloud.fill"), ("Docker","\u{f308}"), ("Pi","\u{f315}"),
+        ("Linux","\u{f17c}"), ("Debian","\u{f306}"),
+        ("Server","server.rack"), ("Cloud","cloud.fill"),
         ("Storage","externaldrive.fill"), ("Router","wifi.router.fill"), ("Database","cylinder.fill"), ("VM","cpu"),
         ("Laptop","laptopcomputer"), ("Desktop","desktopcomputer"), ("Web","globe"), ("Git","\u{f1d3}")
     ]
@@ -16,13 +15,28 @@ extension ServerBadge {
         ("Coral",.red), ("Amber",.orange), ("Leaf",.green), ("Lagoon",.teal), ("Slate",.gray)
     ]
     static let schemes = [
-        (0x50D7FF,0x2454EE), (0xFFBF38,0xF05D23), (0xFF8B2D,0xD02634), (0xFF557C,0xA8004A),
-        (0x54BAFF,0x2344B9), (0x04DAC5,0x0C67C8), (0xF86242,0xAC1042), (0x3BCFF3,0x195DDD),
-        (0x9899FF,0x4F42CF), (0x51C4FF,0x535AF2), (0x3EE5FF,0x0752C8), (0xFD689F,0xB80848),
+        (0xFFBF38,0xF05D23), (0xFF557C,0xA8004A),
+        (0x9899FF,0x4F42CF), (0x51C4FF,0x535AF2),
         (0x5ADCAF,0x007066), (0xA5D942,0x1E863C), (0xDE81FF,0x8131D0), (0xFFAB48,0xD73E55),
         (0x7F9DFF,0x3C478A), (0x34C5CB,0x096088), (0x48DEC0,0x2753C6), (0xFF8759,0xCC293E)
     ]
-    var scheme: (Int,Int) { Self.schemes[Self.types.firstIndex { $0.0 == type } ?? 0] }
+    // Keep older profiles and backups intact while rendering retired badges.
+    var displayType: String {
+        switch type {
+        case "Windows", "macOS": "Desktop"
+        case "Ubuntu", "Fedora", "Arch", "FreeBSD": "Server"
+        case "Docker": "Cloud"
+        case "Pi": "VM"
+        default: type
+        }
+    }
+    var scheme: (Int,Int) {
+        guard let index = Self.types.firstIndex(where: { $0.0 == displayType }) else {
+            // Preserve the default blue gradient of custom images and symbols.
+            return (0x50D7FF,0x2454EE)
+        }
+        return Self.schemes[index]
+    }
     var tint: Color { Self.colours.indices.contains(colour) ? Self.colours[colour].1 : Color(UIColor(rgb:scheme.0)) }
     var defaultInk: Color {
         if let ink { return ink }
@@ -40,11 +54,9 @@ struct BadgeView: View {
     var body: some View {
         let tint = badge.paper ?? badge.tint
         let mode = badge.variant
-        let symbol = badge.type == "Symbol" ? (Symbols.approved(badge.symbol) ?? "server.rack") : ServerBadge.types.first { $0.0 == badge.type }?.1 ?? "server.rack"
+        let symbol = badge.type == "Symbol" ? (Symbols.approved(badge.symbol) ?? "server.rack") : ServerBadge.types.first { $0.0 == badge.displayType }?.1 ?? "server.rack"
         ZStack {
-            if badge.type == "macOS" {
-                MacFace(tint:tint, deep:badge.paper ?? badge.deep)
-            } else if badge.type == "Custom", let data = badge.image, let photo = UIImage(data: data) {
+            if badge.type == "Custom", let data = badge.image, let photo = UIImage(data: data) {
                 Image(uiImage: photo).resizable().scaledToFill()
                 if mode == 2 { tint.opacity(0.6).blendMode(.color) }
             } else {
@@ -53,7 +65,7 @@ struct BadgeView: View {
                 else if mode == 0 { LinearGradient(colors:[tint,badge.deep],startPoint:.topLeading,endPoint:.bottomTrailing) }
                 else { tint.opacity(mode == 1 ? 0.2 : 0.08) }
                 Group {
-                    if let shortcutInitial, badge.type == "Symbol" || symbol.count != 1 {
+                    if let shortcutInitial {
                         Text(verbatim:shortcutInitial).font(.system(size:size * 0.58,weight:.bold,design:.rounded))
                             .lineLimit(1).minimumScaleFactor(0.4)
                     } else if badge.type != "Symbol", symbol.count == 1 {
@@ -67,11 +79,10 @@ struct BadgeView: View {
         .frame(width: size,height: size)
         .compositingGroup()
         .clipShape(shape)
-        .overlay(shape.strokeBorder(badge.clear == true ? .clear : badge.type == "Custom" || (mode == 2 && badge.type != "macOS") ? tint : .white.opacity(0.18), lineWidth: size * 0.035))
-        .accessibilityLabel(LocalizedStringKey(badge.type))
+        .overlay(shape.strokeBorder(badge.clear == true ? .clear : badge.type == "Custom" || mode == 2 ? tint : .white.opacity(0.18), lineWidth: size * 0.035))
+        .accessibilityLabel(LocalizedStringKey(badge.displayType))
     }
     var shape: RoundedRectangle {
-        if badge.type == "macOS" { return RoundedRectangle(cornerRadius:size*0.26,style:.continuous) }
         let factor: CGFloat = switch badge.outline {
         case "Circle": 0.5
         case "Square": 0
@@ -83,47 +94,6 @@ struct BadgeView: View {
     }
 }
 
-private struct MacFace: View {
-    let tint: Color
-    let deep: Color
-    var body: some View {
-        Canvas { c, size in
-            c.scaleBy(x: size.width/100, y: size.height/100)
-            let ink = Color(red:0.06,green:0.1,blue:0.19)
-            c.fill(Path(CGRect(x:0,y:0,width:100,height:100)), with: .linearGradient(Gradient(colors:[tint,deep]),startPoint:.zero,endPoint:CGPoint(x:0,y:100)))
-            var p = Path()
-            p.move(to: CGPoint(x: 63, y: 8))
-            p.addCurve(to: CGPoint(x: 41, y: 51),
-                       control1: CGPoint(x: 49, y: 8), control2: CGPoint(x: 44, y: 31))
-            p.addCurve(to: CGPoint(x: 45, y: 57),
-                       control1: CGPoint(x: 40.4, y: 55), control2: CGPoint(x: 41, y: 57))
-            p.addLine(to: CGPoint(x: 48, y: 57))
-            p.addQuadCurve(to: CGPoint(x: 52, y: 61), control: CGPoint(x: 52, y: 57))
-            p.addCurve(to: CGPoint(x: 66, y: 92),
-                       control1: CGPoint(x: 52, y: 81), control2: CGPoint(x: 56, y: 92))
-            p.addLine(to: CGPoint(x: 72, y: 92))
-            p.addCurve(to: CGPoint(x: 92, y: 72),
-                       control1: CGPoint(x: 86, y: 92), control2: CGPoint(x: 92, y: 86))
-            p.addLine(to: CGPoint(x: 92, y: 28))
-            p.addCurve(to: CGPoint(x: 72, y: 8),
-                       control1: CGPoint(x: 92, y: 14), control2: CGPoint(x: 86, y: 8))
-            p.closeSubpath()
-            c.fill(p,with:.linearGradient(Gradient(colors:[.white,.white.opacity(0.68)]),startPoint:.zero,endPoint:CGPoint(x:90,y:100)))
-            let left: CGFloat = 26
-            let right: CGFloat = 74
-            var features = Path()
-            let eyeInset: CGFloat = 1.5
-            for x in [left + eyeInset, right - eyeInset] {
-                features.move(to: CGPoint(x: x, y: 34))
-                features.addLine(to: CGPoint(x: x, y: 43))
-            }
-            features.move(to: CGPoint(x: left, y: 67))
-            features.addQuadCurve(to: CGPoint(x: right, y: 67), control: CGPoint(x: 50, y: 87))
-            c.stroke(features, with: .color(ink), style: StrokeStyle(lineWidth: 4, lineCap: .round))
-        }
-    }
-}
-
 struct BadgePicker: View {
     @Environment(\.dynamicTypeSize) private var textSize
     @Binding var badge: ServerBadge
@@ -132,22 +102,18 @@ struct BadgePicker: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
-                if badge.type == "macOS" {
-                    BadgeView(badge:badge,size:82)
-                } else {
-                    HStack(spacing: 14) {
-                        ForEach(0..<3) { i in
-                            var copy = badge
-                            let _ = copy.variant = i
-                            Button { badge.variant = i } label: {
-                                BadgeView(badge: copy,size: 66).padding(6)
-                                    .overlay(RoundedRectangle(cornerRadius:22).stroke(i == badge.variant ? Color.accentColor : .clear,lineWidth:2))
-                            }.accessibilityLabel(Text("\(NSLocalizedString(badge.type,comment:"")) variant \(i + 1)"))
-                                .accessibilityAddTraits(i == badge.variant ? .isSelected : [])
-                        }
+                HStack(spacing: 14) {
+                    ForEach(0..<3) { i in
+                        var copy = badge
+                        let _ = copy.variant = i
+                        Button { badge.variant = i } label: {
+                            BadgeView(badge: copy,size: 66).padding(6)
+                                .overlay(RoundedRectangle(cornerRadius:22).stroke(i == badge.variant ? Color.accentColor : .clear,lineWidth:2))
+                        }.accessibilityLabel(Text("\(NSLocalizedString(badge.displayType,comment:"")) variant \(i + 1)"))
+                            .accessibilityAddTraits(i == badge.variant ? .isSelected : [])
                     }
                 }
-                Text(badge.type == "Symbol" ? Symbols.approved(badge.symbol) ?? String(localized:"Symbol") : NSLocalizedString(badge.type,comment:"")).font(.headline)
+                Text(badge.type == "Symbol" ? Symbols.approved(badge.symbol) ?? String(localized:"Symbol") : NSLocalizedString(badge.displayType,comment:"")).font(.headline)
                 ViewThatFits(in:.horizontal) {
                     swatches(columns:10)
                     swatches(columns:5)
@@ -161,10 +127,10 @@ struct BadgePicker: View {
                         Button { badge.type = name; badge.colour = -1; badge.background = nil; badge.clear = nil; badge.foreground = nil; badge.variant = 0; badge.outline = nil } label: {
                             VStack {
                                 BadgeView(badge:ServerBadge(type:name,variant:badge.variant))
-                                Text(LocalizedStringKey(name)).font(.caption).lineLimit(textSize.isAccessibilitySize ? nil : 2).minimumScaleFactor(0.75)
-                            }.foregroundStyle(name == badge.type ? Color.accentColor : .primary)
+                                (name == "Git" ? Text(verbatim:"Git™") : Text(LocalizedStringKey(name))).font(.caption).lineLimit(textSize.isAccessibilitySize ? nil : 2).minimumScaleFactor(0.75)
+                            }.foregroundStyle(name == badge.displayType ? Color.accentColor : .primary)
                         }.accessibilityLabel(LocalizedStringKey(name))
-                            .accessibilityAddTraits(name == badge.type ? .isSelected : [])
+                            .accessibilityAddTraits(name == badge.displayType ? .isSelected : [])
                     }
                 }
                 if badge.image != nil && badge.type != "Custom" {
@@ -287,36 +253,32 @@ extension BadgePicker {
 
     var customise: some View {
         VStack(spacing:12) {
-            if badge.type == "macOS" {
-                ColorPicker("Custom tint",selection:Binding(get:{ badge.paper ?? badge.tint },set:{ badge.background = $0.rgbNumber }),supportsOpacity:false)
-            } else {
-                if badge.type != "Custom" {
-                    VStack(spacing:12) {
-                        ColorPicker("Foreground",selection:Binding(get:{
-                            badge.defaultInk
-                        },set:{ badge.foreground = $0.rgbNumber }),supportsOpacity:false)
-                        ColorPicker("Background",selection:Binding(get:{ badge.paper ?? badge.tint },set:{ badge.background = $0.rgbNumber; badge.clear = false }),supportsOpacity:false)
-                    }.font(.subheadline)
-                }
-                LabeledContent("Shape") {
-                    Picker("Shape",selection:Binding(get:{ badge.outline ?? "Auto" },set:{ badge.outline = $0 })) {
-                        ForEach(["Auto","Rounded","Soft","Circle","Square"],id:\.self) { Text(LocalizedStringKey($0)) }
-                    }.pickerStyle(.menu).labelsHidden()
-                }
+            if badge.type != "Custom" {
                 VStack(spacing:12) {
-                    if badge.type != "Custom" {
-                        Toggle("Transparent",isOn:Binding(get:{ badge.clear == true },set:{ badge.clear = $0 }))
-                    }
-                    Button("Reset style") {
-                        badge.colour = -1
-                        badge.background = nil
-                        badge.foreground = nil
-                        badge.clear = nil
-                        badge.outline = nil
-                        badge.variant = 0
-                    }
+                    ColorPicker("Foreground",selection:Binding(get:{
+                        badge.defaultInk
+                    },set:{ badge.foreground = $0.rgbNumber }),supportsOpacity:false)
+                    ColorPicker("Background",selection:Binding(get:{ badge.paper ?? badge.tint },set:{ badge.background = $0.rgbNumber; badge.clear = false }),supportsOpacity:false)
                 }.font(.subheadline)
             }
+            LabeledContent("Shape") {
+                Picker("Shape",selection:Binding(get:{ badge.outline ?? "Auto" },set:{ badge.outline = $0 })) {
+                    ForEach(["Auto","Rounded","Soft","Circle","Square"],id:\.self) { Text(LocalizedStringKey($0)) }
+                }.pickerStyle(.menu).labelsHidden()
+            }
+            VStack(spacing:12) {
+                if badge.type != "Custom" {
+                    Toggle("Transparent",isOn:Binding(get:{ badge.clear == true },set:{ badge.clear = $0 }))
+                }
+                Button("Reset style") {
+                    badge.colour = -1
+                    badge.background = nil
+                    badge.foreground = nil
+                    badge.clear = nil
+                    badge.outline = nil
+                    badge.variant = 0
+                }
+            }.font(.subheadline)
             let actions = textSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
             actions {
                 NavigationLink { Symbols(badge:$badge) } label: { Label("SF Symbols",systemImage:"square.grid.3x3") }
@@ -331,7 +293,7 @@ struct HomeShortcut: View {
     @Environment(\.dismiss) var dismiss
     @Environment(\.openURL) var openURL
     @State private var file: KeyFile?
-    // Shortcuts use the server initial instead of exporting a system glyph.
+    // Shortcuts use the server initial instead of exporting system or brand glyphs.
     private func shortcutIcon(_ size:CGFloat) -> some View {
         let name = host.address.label.isEmpty ? host.address.host : host.address.label
         let initial = name.first { $0.isLetter || $0.isNumber }.map { String($0).uppercased() } ?? "M"

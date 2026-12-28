@@ -54,7 +54,7 @@ pub(super) async fn run(
         let delay = session.wait_time_ms().clamp(2, 24);
         tokio::select! {
             _=tokio::time::sleep(Duration::from_millis(delay))=>{},
-            action=input.recv()=> {
+            action=next_live(&mut input)=> {
                 dirty=true;
                 match action{
                     Some(Action::Input(data))=>session.send_input(&data),

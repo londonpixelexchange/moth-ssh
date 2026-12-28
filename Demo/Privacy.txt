@@ -1,0 +1,21 @@
+Moth SSH connects to servers you choose. You do not need a Moth account. The app has no advertising or analytics service and does not send your server list, location, credentials or terminal sessions to the developer.
+
+Network connections
+
+Servers you contact receive network information such as your IP address. Your chosen servers process authentication and the commands, files and text you send. Jump hosts can see the next destination. Telnet sends data in plain text. DNS lookups use your network configuration. Local network discovery looks for nearby SSH services. Opening a link sends you to another app or website with its own privacy practices.
+
+Data on your device
+
+Saved servers, host fingerprints, preferences, macros and recent connection details are kept locally. Moth stores saved SSH identities in the device Keychain. If you enable Reconnect on return, Moth can retain credentials in memory for that tab. Close the tab when you finish. If you restore tabs after launch, you need to sign in again.
+
+You can remove saved servers and keys in the app. Deleting a server does not remove a separately saved identity or revoke its public key on a remote host. Remove the public key on that host to revoke access.
+
+Optional features
+
+Connection locations is off by default. If enabled with permission, Moth uses location while SSH is connected, including in the background, to show where you connected. It retains up to 100 approximate locations with server names and times. It excludes that history from device backups. Open Connection locations in the session menu to turn recording off and clear existing history.
+
+Server clipboard writes and server notifications are off by default. If enabled, remote text may appear on the system clipboard or in notifications visible on the lock screen. Moth blocks remote requests to read the clipboard. Pasting sends the pasted text to the current session.
+
+Files you export
+
+Encrypted backups can contain server addresses, commands, macros and, if selected, private keys. Moth excludes connection passwords, key passphrases, location history and terminal contents from these backups. Your chosen storage provider may sync exported files. Delete copies there separately. Keep your backup passphrase safe. The developer cannot recover it.

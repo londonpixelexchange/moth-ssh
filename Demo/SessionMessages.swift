@@ -2,6 +2,65 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import Foundation
+import CryptoKit
+
+final class ServerPermissions {
+    private let scope: String
+    private let defaults: UserDefaults?
+    private var temporaryClipboard = false
+    private var temporaryNotifications = false
+    @MainActor private static var pending: [String: UUID] = [:]
+
+    init(_ destination: Destination? = nil, defaults: UserDefaults = .standard) {
+        // A grant without a verified route belongs to this session alone.
+        if let destination, destination.mode != .telnet {
+            let nodes = destination.hops + [destination.target]
+            var transport = [destination.mode.rawValue]
+            if destination.mode == .eternal { transport.append(destination.servicePort) }
+            let fields = [transport] + nodes.map { [$0.user,$0.host,$0.port,$0.pin] }
+            if nodes.allSatisfy({ $0.valid && !$0.pin.isEmpty }),
+               let bytes = try? JSONEncoder().encode(fields) {
+                scope = Data(SHA256.hash(data:bytes)).base64EncodedString()
+                self.defaults = defaults
+                return
+            }
+        }
+        scope = UUID().uuidString
+        self.defaults = nil
+    }
+
+    var clipboard: Bool {
+        get { defaults?.bool(forKey:"osc52."+scope) ?? temporaryClipboard }
+        set {
+            if let defaults { defaults.set(newValue,forKey:"osc52."+scope) }
+            else { temporaryClipboard = newValue }
+        }
+    }
+    private(set) var notifications: Bool {
+        get { defaults?.bool(forKey:"notices."+scope) ?? temporaryNotifications }
+        set {
+            if let defaults { defaults.set(newValue,forKey:"notices."+scope) }
+            else { temporaryNotifications = newValue }
+        }
+    }
+
+    // A second panel for the same route can revoke permission while the
+    // first panel is still waiting for the system authorisation dialog.
+    @MainActor func requestNotifications(_ enabled: Bool) -> UUID? {
+        let request = enabled ? UUID() : nil
+        Self.pending[scope] = request
+        notifications = false
+        return request
+    }
+
+    @MainActor func finishNotifications(_ request: UUID, allowed: Bool, current: Bool) -> Bool {
+        guard Self.pending[scope] == request else { return false }
+        Self.pending[scope] = nil
+        guard current else { return false }
+        notifications = allowed
+        return true
+    }
+}
 
 enum SessionText {
     static func clean(_ text:String,limit:Int = 128) -> String {
@@ -74,31 +133,47 @@ struct RemoteNotices {
     private struct Partial {
         var title = Payload(), body = Payload()
         var occasion = "always"
+        var lastUpdate: TimeInterval
     }
     private var pending = [String:Partial]()
-    mutating func receive(_ code:Int,_ bytes:ArraySlice<UInt8>) -> RemoteNotice? {
+    mutating func receive(_ code:Int,_ bytes:ArraySlice<UInt8>,
+                          now:TimeInterval = ProcessInfo.processInfo.systemUptime) -> RemoteNotice? {
         guard bytes.count <= 16384, let divider = bytes.firstIndex(of:59),
-              let header = String(bytes:bytes[..<divider],encoding:.ascii) else { return nil }
+              divider - bytes.startIndex <= 2048,
+              let header = String(bytes:bytes[..<divider],encoding:.ascii) else {
+            if code == 99 { pending.removeAll() }
+            return nil
+        }
         let content = bytes[(divider+1)...]
         if code == 777 {
             guard header == "notify", let i = content.firstIndex(of:59) else { return nil }
             return RemoteNotice(title:String(decoding:content[..<i],as:UTF8.self),body:String(decoding:content[(i+1)...],as:UTF8.self))
         }
-        guard code == 99, header.count <= 2048 else { return nil }
+        guard code == 99 else { return nil }
+        if !pending.isEmpty {
+            pending = pending.filter { now - $0.value.lastUpdate < 30 }
+        }
         var fields = [String:String]()
         for part in header.split(separator:":") {
             let pair = part.split(separator:"=",maxSplits:1,omittingEmptySubsequences:false)
-            guard pair.count == 2 else { return nil }
+            guard pair.count == 2, !pair[0].isEmpty,
+                  fields[String(pair[0])] == nil else {
+                // An ambiguous header cannot safely identify a pending transfer.
+                pending.removeAll()
+                return nil
+            }
             fields[String(pair[0])] = String(pair[1])
         }
         let id = fields["i"] ?? "", kind = fields["p"] ?? "title"
         guard id.count <= 128, id.utf8.allSatisfy(token.contains) else { return nil }
+        var part = pending.removeValue(forKey:id) ?? Partial(lastUpdate:now)
+        guard ["0","1"].contains(fields["d"] ?? "1"),
+              ["0","1"].contains(fields["e"] ?? "0") else { return nil }
         if kind == "close" {
-            pending[id] = nil
             return id.isEmpty ? nil : RemoteNotice(id:id,close:true)
         }
         guard kind == "title" || kind == "body" else { return nil }
-        var part = pending.removeValue(forKey:id) ?? Partial()
+        part.lastUpdate = now
         if let occasion = fields["o"] { part.occasion = occasion }
         let encoded = fields["e"] == "1"
         if kind == "title" {
@@ -199,10 +274,17 @@ struct ProgramStatus {
 struct RemoteClipboard {
     private var pendingID:String?
     private var payload = ""
-    mutating func receive(_ bytes:ArraySlice<UInt8>,allowed:Bool) -> (reply:String?,text:String?) {
-        // Only a valid start or continuation may retain an unfinished write.
+    private var lastUpdate:TimeInterval = 0
+
+    mutating func receive(_ bytes:ArraySlice<UInt8>,allowed:Bool,
+                          now:TimeInterval = ProcessInfo.processInfo.systemUptime) -> (reply:String?,text:String?) {
+        // Never complete a stale transfer with a later, possibly untagged packet.
+        if pendingID != nil && now - lastUpdate >= 30 { self = Self() }
         var retainWrite = false
-        defer { if !retainWrite { self = Self() } }
+        defer {
+            if retainWrite { lastUpdate = now }
+            else { self = Self() }
+        }
         guard bytes.count <= 16384, let raw = String(bytes:bytes,encoding:.ascii) else {
             return (nil,nil)
         }

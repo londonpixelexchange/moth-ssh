@@ -13,18 +13,18 @@ enum ScrollbackLimit {
 }
 
 struct SSHRetryPolicy {
-    private var returningUntil = Date.distantPast
+    private var returningUntil: ContinuousClock.Instant?
     private var attempts = 0
     private var hadShell = false
 
-    mutating func foreground(now:Date = Date()) {
-        returningUntil = now.addingTimeInterval(120)
+    mutating func foreground(now:ContinuousClock.Instant = .now) {
+        returningUntil = now.advanced(by:.seconds(120))
         attempts = 0
     }
 
     mutating func connected() {
+        // A briefly restored connection must not replenish the foreground budget.
         hadShell = true
-        attempts = 0
     }
 
     // Keep manual retry available after a transient failure opening the
@@ -35,10 +35,18 @@ struct SSHRetryPolicy {
         return [-1,-2,-7,-9,-16,-17,-18,-19].contains(event)
     }
 
-    mutating func automaticDelay(hasRemoteSession:Bool,backgrounded:Bool,now:Date = Date()) -> Int? {
-        guard hadShell, hasRemoteSession, !backgrounded, now < returningUntil, attempts < 3 else { return nil }
+    func withinWindow(now:ContinuousClock.Instant = .now) -> Bool {
+        guard let returningUntil else { return false }
+        return now < returningUntil
+    }
+
+    mutating func automaticDelay(hasRemoteSession:Bool,backgrounded:Bool,immediate:Bool = false,
+                                 now:ContinuousClock.Instant = .now) -> Int? {
+        guard hadShell, hasRemoteSession, !backgrounded, attempts < 3 else { return nil }
+        let delay = immediate ? 0 : attempts + 1
+        guard withinWindow(now:now.advanced(by:.seconds(delay))) else { return nil }
         attempts += 1
-        return attempts
+        return delay
     }
 }
 
@@ -218,7 +226,7 @@ final class Tabs: ObservableObject {
     init(storage:URL? = nil,defaults:UserDefaults = .standard) {
         self.defaults = defaults
         file = storage ?? URL.applicationSupportDirectory.appendingPathComponent("tabs-v1.json")
-        if defaults.object(forKey:"session.restore") as? Bool ?? true, let data = try? Data(contentsOf:file),
+        if defaults.object(forKey:"session.restore") as? Bool ?? true, let data = try? LocalArchive.history.read(file),
            let archive = try? JSONDecoder().decode(Archive.self,from:data) {
             records = Dictionary(uniqueKeysWithValues:archive.records.map { ($0.id,$0) })
             items = archive.records.map { Tab(id:$0.id,title:$0.destination.tabTitle) }
@@ -278,13 +286,13 @@ final class Tabs: ObservableObject {
         let ordered = items.compactMap { records[$0.id] }
         do {
             if ordered.isEmpty || !enabled {
-                if FileManager.default.fileExists(atPath:file.path) { try FileManager.default.removeItem(at:file) }
+                try LocalArchive.clear(file)
             } else {
                 try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
                 let restoredSelection = records[selected]?.id ??
                     recent.first(where: { records[$0] != nil }) ?? ordered[0].id
                 let data = try JSONEncoder().encode(Archive(records:ordered,selected:restoredSelection))
-                try data.write(to:file,options:Library.archiveWriteOptions)
+                try LocalArchive.history.write(data,to:file,options:Library.archiveWriteOptions)
             }
         } catch { saveError = true }
     }
@@ -346,7 +354,7 @@ struct SearchPosition<Match: Equatable> {
         guard count > 0 else { match = nil; return nil }
         // A zero delta refreshes a returning tab without advancing its selection.
         if let anchor, let previous = matches.firstIndex(of:anchor) {
-            index = (previous + delta.signum() + count) % count
+            index = (previous + delta % count + count) % count
         } else {
             index = count - 1
         }

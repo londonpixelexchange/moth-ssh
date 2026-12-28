@@ -3,10 +3,12 @@ fn main() {
         return;
     }
     println!("cargo:rerun-if-env-changed=MOTH_MOSH_DIR");
+    let target = std::env::var("TARGET").unwrap();
     let dir = std::path::PathBuf::from(
         std::env::var_os("MOTH_MOSH_DIR").expect("Run scripts/mosh-core.sh first"),
     )
-    .join(std::env::var("TARGET").unwrap());
+    .join(&target);
+    let archive = dir.join("libmosh_core.a");
     let inputs = [
         "src/live/mosh_bridge.cc",
         "scripts/mosh-core.sh",
@@ -20,11 +22,12 @@ fn main() {
     let hashes = std::process::Command::new("/usr/bin/shasum")
         .args(["-a", "256"])
         .args(inputs)
+        .arg(&archive)
         .output()
         .unwrap();
     assert!(hashes.status.success());
     let text = String::from_utf8(hashes.stdout).unwrap();
-    let expected = text
+    let hashes = text
         .lines()
         .map(|l| l.split_whitespace().next().unwrap())
         .collect::<Vec<_>>()
@@ -33,15 +36,12 @@ fn main() {
         std::fs::read_to_string(stamp)
             .expect("Run scripts/mosh-core.sh first")
             .trim(),
-        expected,
+        format!("{target}\n{hashes}"),
         "Rebuild the upstream Mosh core"
     );
-    println!(
-        "cargo:rerun-if-changed={}",
-        dir.join("libmosh_core.a").display()
-    );
+    println!("cargo:rerun-if-changed={}", archive.display());
     println!("cargo:rustc-link-search=native={}", dir.display());
-    for lib in ["static=mosh_core", "c++", "z"] {
+    for lib in ["static=mosh_core", "c++", "z", "framework=CoreFoundation"] {
         println!("cargo:rustc-link-lib={lib}");
     }
 }

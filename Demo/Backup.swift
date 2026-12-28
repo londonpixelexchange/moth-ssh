@@ -119,9 +119,15 @@ struct BackupSnapshot:Codable {
         self.keys = keys
     }
 
+    private static let maxHosts = 5000, maxFolders = 5000, maxBoards = 256, maxKeys = 256
+
     func validate() throws {
         let p = preferences
-        guard hosts.count <= 5000, folders.count <= 5000, keyboards.count <= 256, keys.count <= 256,
+        guard hosts.count <= Self.maxHosts, folders.count <= Self.maxFolders,
+              folded.count <= Self.maxFolders + 1, // Unfiled can also be folded.
+              Set(folders).count == folders.count, !folders.contains(""),
+              Set(folded).count == folded.count, Set(folded).isSubset(of:Set(folders).union([""])),
+              keyboards.count <= Self.maxBoards, keys.count <= Self.maxKeys,
               Set(hosts.map(\.id)).count == hosts.count, Set(keys.map(\.id)).count == keys.count,
               Set(keyboards.map(\.id)).count == keyboards.count, keyboards.contains(where:{ $0.id == active }),
               (10...26).contains(p.size ?? 14), (0...1).contains(p.volume ?? 0.5),
@@ -164,8 +170,7 @@ struct BackupSnapshot:Codable {
                     mapped[source] = existing.id
                     break
                 }
-                let suffix = " " + String(index)
-                board.name = String(name.prefix(32-suffix.count)) + suffix
+                board.name = Board.numberedName(name,index)
                 index += 1
             }
             if mapped[source] != nil { continue }
@@ -173,8 +178,20 @@ struct BackupSnapshot:Codable {
             mapped[source] = board.id
             all.append(board); added.append(board)
         }
-        var incoming = [Host]()
-        var ids = Set(library.hosts.map(\.id))
+        // Compare portable content once per host, ignoring local history and IDs.
+        // Match exact IDs first, then consume each remaining local match once.
+        // This preserves intentional duplicates even after a partial restore.
+        let comparisonID = UUID()
+        func comparable(_ item:Host) -> Host {
+            var copy = item
+            copy.id = comparisonID
+            copy.connections = nil
+            copy.lastUsed = nil
+            return copy
+        }
+        var existing = Dictionary(uniqueKeysWithValues:library.hosts.map { ($0.id,comparable($0)) })
+        var ids = Set(existing.keys)
+        var candidates = [Host]()
         for var host in hosts {
             host.boardID = host.boardID.flatMap { mapped[$0] }
             host.address.identityID = host.address.identityID.flatMap { keyIDs[$0] }
@@ -183,15 +200,32 @@ struct BackupSnapshot:Codable {
                 hop.identityID = item.identityID.flatMap { keyIDs[$0] }
                 return hop
             }
-            if library.hosts.contains(where:{ existing in
-                var copy = existing
-                copy.lastUsed = nil; copy.connections = nil; copy.id = host.id
-                return copy == host
-            }) { continue }
+            if existing[host.id] == comparable(host) {
+                existing.removeValue(forKey:host.id)
+            } else {
+                candidates.append(host)
+            }
+        }
+        var matches = [Host:Int]()
+        for profile in existing.values { matches[profile,default:0] += 1 }
+        var incoming = [Host]()
+        for var host in candidates {
+            let profile = comparable(host)
+            if let count = matches[profile], count > 0 {
+                matches[profile] = count - 1
+                continue
+            }
             if ids.contains(host.id) { host.id = UUID() }
             ids.insert(host.id)
             incoming.append(host)
         }
+        // Enforce the export limits on the combined library before writing anything.
+        var groups = Set(library.groups)
+        groups.formUnion(folders)
+        groups.formUnion(incoming.map(\.group))
+        groups.remove("")
+        guard ids.count <= Self.maxHosts, groups.count <= Self.maxFolders,
+              all.count <= Self.maxBoards else { throw CocoaError(.fileReadTooLarge) }
         guard library.mergeBackup(hosts:incoming,folders:folders,folded:folded) else { throw CocoaError(.fileWriteUnknown) }
         boards.mergeBackup(added,activate:applyPreferences ? mapped[active] : nil)
         if applyPreferences { preferences.apply(defaults) }
@@ -206,8 +240,12 @@ private extension BackupSnapshot {
     func matches(_ identities:[Identity]) -> [UUID:UUID] {
         var result = [UUID:UUID]()
         for key in keys {
-            let candidates = identities.filter { $0.fingerprint == key.fingerprint }
-            if let item = candidates.first(where:{ $0.id == key.id }) ?? candidates.first(where:{ $0.mode.rawValue == key.protection }) ?? candidates.first {
+            // The same public key can exist with different unlock requirements.
+            // A matching UUID must never bypass the backup's protection choice.
+            let candidates = identities.filter {
+                $0.fingerprint == key.fingerprint && $0.mode.rawValue == key.protection
+            }
+            if let item = candidates.first(where:{ $0.id == key.id }) ?? candidates.first {
                 result[key.id] = item.id
             }
         }
@@ -216,12 +254,15 @@ private extension BackupSnapshot {
 
     // Roll back only identities added by this import if a later key or the library write fails.
     @MainActor func restore(library:Library,boards:Boards,includeKeys:Bool,passwords:[UUID:String],settings:Bool) async throws {
-        var ids = matches(try Vault.list())
+        try Task.checkCancellation()
+        let identities = try Vault.list()
+        var ids = matches(identities)
         var added = [Identity]()
         do {
             if includeKeys {
                 for key in keys where ids[key.id] == nil {
                     guard let data = key.secret, let mode = KeyProtection(rawValue:key.protection) else { continue }
+                    guard identities.count + added.count < Self.maxKeys else { throw CocoaError(.fileReadTooLarge) }
                     try Task.checkCancellation()
                     let pass = passwords[key.id] ?? ""
                     let item = try await Task.detached(priority:.userInitiated) {
@@ -242,6 +283,73 @@ private extension BackupSnapshot {
         }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+extension BackupSnapshot {
+    // Exercise the real Keychain rollback path before the fixture attempts SSH.
+    @MainActor static func checkRestoreFixture(keeping original:Identity) async throws {
+        let suite = UUID().uuidString
+        guard let defaults = UserDefaults(suiteName:suite) else { throw Vault.Failure.storage }
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let library = Library(storage:root.appendingPathComponent("library"),defaults:defaults)
+        let broken = Library(storage:root.appendingPathComponent("missing/library"),defaults:defaults)
+        let boards = Boards(defaults:defaults)
+        let baseline = Set(try Vault.list().map(\.id))
+        guard baseline.contains(original.id) else { throw Vault.Failure.storage }
+        let key = try Vault.create(kind:1,name:"Restore fixture",password:"",input:Data(),mode:.keychain)
+        defer { if Vault.identity(key.id) != nil { _ = Vault.delete(key.id) } }
+        let password = UUID().uuidString
+        let otherEncrypted = try await Vault.encryptedExport(key,password:password)
+        guard var data = await Vault.unlock(key.id), Vault.delete(key.id) else { throw Vault.Failure.storage }
+        defer { data.resetBytes(in:data.indices) }
+        let record = BackupKey(id:key.id,name:key.name,fingerprint:key.fingerprint,protection:"keychain",secret:data)
+        var snapshot = try BackupSnapshot(library:library,boards:boards,keys:[record],defaults:defaults)
+        snapshot.hosts = [Host(address:Destination(host:"fixture.invalid",user:"demo",identityID:key.id))]
+
+        // A passphrase-protected copy must remain distinct from the original
+        // Keychain-only identity, even with the same fingerprint and source ID.
+        let encrypted = try await Vault.encryptedExport(original,password:password)
+        let protected = BackupKey(id:original.id,name:original.name,fingerprint:original.fingerprint,
+                                  protection:"passphrase",secret:encrypted)
+        var pair = snapshot
+        pair.keys.append(protected)
+        pair.hosts.append(Host(address:Destination(host:"second.invalid",user:"demo",identityID:original.id)))
+        guard try pair.matches(Vault.list()).isEmpty else { throw Vault.Failure.invalid }
+        let passwords = [original.id:password]
+        for mismatch in [false,true] {
+            var failed = pair
+            if mismatch {
+                failed.keys[1].secret = otherEncrypted
+            }
+            do {
+                try await failed.restore(library:library,boards:boards,includeKeys:true,
+                                         passwords:mismatch ? passwords : [original.id:UUID().uuidString],settings:false)
+                throw Vault.Failure.storage
+            } catch Vault.Failure.invalid where !mismatch {}
+              catch CocoaError.fileReadCorruptFile where mismatch {}
+            guard library.hosts.isEmpty, try Set(Vault.list().map(\.id)) == baseline else { throw Vault.Failure.storage }
+        }
+        do {
+            try await pair.restore(library:broken,boards:boards,includeKeys:true,passwords:passwords,settings:false)
+            throw Vault.Failure.invalid
+        } catch CocoaError.fileWriteUnknown {}
+        guard try Set(Vault.list().map(\.id)) == baseline else { throw Vault.Failure.storage }
+        try await pair.restore(library:library,boards:boards,includeKeys:true,passwords:passwords,settings:false)
+        guard library.hosts.count == 2, let id = library.hosts[0].address.identityID,
+              let secured = library.hosts[1].address.identityID, !baseline.contains(id), !baseline.contains(secured),
+              Vault.identity(id)?.fingerprint == key.fingerprint,
+              Vault.identity(secured)?.fingerprint == original.fingerprint,
+              Vault.identity(secured)?.mode == .passphrase else { throw Vault.Failure.invalid }
+        defer { _ = Vault.delete(id); _ = Vault.delete(secured) }
+        try await pair.restore(library:library,boards:boards,includeKeys:true,passwords:[:],settings:false)
+        guard library.hosts.count == 2, try Set(Vault.list().map(\.id)) == baseline.union([id,secured])
+        else { throw Vault.Failure.invalid }
+    }
+}
+#endif
 
 struct BackupPanel:View {
     @EnvironmentObject private var library:Library
