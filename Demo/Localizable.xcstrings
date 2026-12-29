@@ -1849,7 +1849,7 @@
         "ro": {
           "stringUnit": {
             "state": "translated",
-            "value": "3. Deschideți Detalii și atingeți Adaugă pe ecranul principal. Atingeți pictograma și alegeți imaginea salvată din Fișiere."
+            "value": "3. Deschideți Detalii și apăsați pe „Adaugă pe ecranul principal”. Apăsați pe pictogramă și alegeți imaginea salvată din Fișiere."
           }
         },
         "ru": {
@@ -45849,7 +45849,7 @@
         "ro": {
           "stringUnit": {
             "state": "translated",
-            "value": "Trageți o literă peste alta sau atingeți două pentru a le interschimba. Schimbarea aranjamentului de bază resetează pozițiile, lățimile și simbolurile alternative."
+            "value": "Trageți o literă peste alta sau apăsați pe două litere pentru a le interschimba. Schimbarea aranjamentului de bază resetează pozițiile, lățimile și simbolurile alternative."
           }
         },
         "ru": {
@@ -78299,7 +78299,7 @@
         "ro": {
           "stringUnit": {
             "state": "translated",
-            "value": "Blochează Ctrl și Alt la atingere dublă"
+            "value": "Blochează Ctrl și Alt la apăsare dublă"
           }
         },
         "ru": {
@@ -130274,7 +130274,7 @@
         "ro": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atingeți o tastă pentru a o edita"
+            "value": "Apăsați pe o tastă pentru a o edita"
           }
         },
         "ru": {
@@ -130549,7 +130549,7 @@
         "ro": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atinge o dată un modificator blocat pentru a-l elibera. Atinge de două ori Shift pentru majuscule."
+            "value": "Apăsați o dată pe o tastă modificatoare blocată pentru a o debloca. Apăsați de două ori pe Shift pentru majuscule."
           }
         },
         "ru": {
@@ -130824,7 +130824,7 @@
         "ro": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atinge pentru a insera textul la cursor."
+            "value": "Apăsați pentru a insera textul în poziția cursorului."
           }
         },
         "ru": {
@@ -131099,7 +131099,7 @@
         "ro": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atingeți două litere pentru a le schimba"
+            "value": "Apăsați pe două litere pentru a le interschimba"
           }
         },
         "ru": {
