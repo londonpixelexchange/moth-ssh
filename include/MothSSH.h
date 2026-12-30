@@ -38,6 +38,8 @@ typedef struct {
 } MothOptions;
 bool moth_resume(MothLive *);
 MothLive *moth_open_route(const MothEndpoint *endpoints, size_t count, MothOptions options, const char *session, uint32_t cols, uint32_t rows);
+MothLive *moth_open_route_pixels(const MothEndpoint *endpoints, size_t count, MothOptions options, const char *session, uint32_t cols, uint32_t rows, uint32_t pixels_x, uint32_t pixels_y);
+bool moth_resize(MothLive *, uint32_t cols, uint32_t rows, uint32_t pixels_x, uint32_t pixels_y);
 // Zero length requests a resize, or a rekey with both dimensions zero.
 bool moth_input_closed(MothLive *);
 bool moth_write(MothLive *, const uint8_t *, size_t, uint32_t, uint32_t);

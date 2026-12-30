@@ -58,7 +58,7 @@ import Foundation
         print("Scrollback choices, default and invalid stored values passed")
         var resize = TerminalResize()
         var grids = [[UInt32]]()
-        func record(_ cols:UInt32,_ rows:UInt32) -> Bool { grids.append([cols,rows]); return true }
+        func record(_ cols:UInt32,_ rows:UInt32,_ width:UInt32,_ height:UInt32) -> Bool { grids.append([cols,rows]); return true }
         for n in 1...200 { resize.request(40+n,24) }
         resize.request(0,0)
         resize.request(-1,Int.max)
@@ -67,13 +67,13 @@ import Foundation
         resize.flush(record)
         precondition(grids == [[240,24]])
         resize.request(64,12)
-        resize.flush { _,_ in false }
+        resize.flush { _,_,_,_ in false }
         resize.flush(record)
         resize.request(64,12)
         resize.flush(record)
         precondition(grids == [[240,24],[64,12]])
         resize.request(120,14)
-        resize.flush { _,_ in false }
+        resize.flush { _,_,_,_ in false }
         resize.request(64,12)
         resize.flush(record)
         precondition(grids.count == 2)
@@ -83,6 +83,10 @@ import Foundation
         resize.request(64,12)
         resize.flush(record)
         precondition(grids.count == 3 && grids.last == [64,12])
+        resize.request(64,12,pixels:(1024,480))
+        var pixels = [UInt32]()
+        resize.flush { _,_,w,h in pixels = [w,h]; return true }
+        precondition(pixels == [1024,480])
         print("Resize bursts, queue retry, duplicate suppression and fresh connections passed")
         let epoch = UUID()
         func paste(_ text:String) -> TerminalPaste { TerminalPaste(text,generation:epoch) }

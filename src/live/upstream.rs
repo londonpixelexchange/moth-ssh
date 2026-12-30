@@ -124,7 +124,7 @@ async fn connected(
         let mut size = (0, 0);
         match &action {
             Some(Action::Input(d)) => data = d.as_slice(),
-            Some(Action::Resize(w, h)) => size = dimensions(*w, *h)?,
+            Some(Action::Resize(w, h, ..)) => size = dimensions(*w, *h)?,
             _ => {}
         }
         let mut bytes = std::ptr::null();
@@ -242,7 +242,7 @@ mod tests {
                         }
                     }
                 }
-                tx.try_send(Action::Resize(90, 30)).unwrap();
+                tx.try_send(Action::Resize(90, 30, 0, 0)).unwrap();
                 drop(tx);
                 drop(rx);
                 // Lose the first datagram after close. The worker must keep ticking
@@ -459,7 +459,7 @@ sleep 1"#;
                     }
                 }
                 assert!(rx.is_empty());
-                tx.try_send(Action::Resize(100, 32)).unwrap();
+                tx.try_send(Action::Resize(100, 32, 0, 0)).unwrap();
                 tx.try_send(Action::Resume).unwrap();
                 let deadline = Duration::from_secs(2);
                 if pass % 2 == 0 {
@@ -533,7 +533,7 @@ sleep 1"#;
                                     assert!(!text.contains(other));
                                     if !sent && text.contains("ready") {
                                         sent=true;
-                                        tx.send(Action::Resize(92,30)).await.unwrap();
+                                        tx.send(Action::Resize(92,30, 0, 0)).await.unwrap();
                                         tx.send(Action::Resume).await.unwrap();
                                         tx.send(Action::Input("café\r".as_bytes().to_vec())).await.unwrap();
                                     }

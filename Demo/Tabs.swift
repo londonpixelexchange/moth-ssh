@@ -76,19 +76,19 @@ struct SSHRetryPolicy {
 // Only the final grid matters. Retry that grid if the native queue is full.
 struct TerminalResize {
     private struct Grid: Equatable {
-        let cols, rows: UInt32
+        let cols, rows, pixelWidth, pixelHeight: UInt32
     }
     private var sent: Grid?
     private var pending: Grid?
 
-    mutating func request(_ cols:Int, _ rows:Int) {
+    mutating func request(_ cols:Int, _ rows:Int, pixels:(width:UInt32,height:UInt32) = (0,0)) {
         guard cols > 0, rows > 0, let width = UInt32(exactly:cols), let height = UInt32(exactly:rows) else { return }
-        let grid = Grid(cols:width,rows:height)
+        let grid = Grid(cols:width,rows:height,pixelWidth:pixels.width,pixelHeight:pixels.height)
         pending = grid == sent ? nil : grid
     }
 
-    mutating func flush(_ send:(UInt32,UInt32) -> Bool) {
-        guard let grid = pending, send(grid.cols,grid.rows) else { return }
+    mutating func flush(_ send:(UInt32,UInt32,UInt32,UInt32) -> Bool) {
+        guard let grid = pending, send(grid.cols,grid.rows,grid.pixelWidth,grid.pixelHeight) else { return }
         sent = grid
         pending = nil
     }

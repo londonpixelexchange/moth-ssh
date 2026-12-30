@@ -159,7 +159,7 @@ pub(super) async fn run(
                         if *b==13 && !codec.local[0] && data.get(i+1)!=Some(&10){out.push(10)}
                     }
                 }
-                Some(Action::Resize(w,h))=>{codec.cols=w;codec.rows=h;codec.size(&mut out)}
+                Some(Action::Resize(w,h,..))=>{codec.cols=w;codec.rows=h;codec.size(&mut out)}
                 Some(Action::Resume)=>out.extend([IAC,241]),
                 Some(Action::Rekey)=>continue,
                 None=>return Ok(())

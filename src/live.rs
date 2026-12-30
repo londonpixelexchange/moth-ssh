@@ -28,7 +28,7 @@ async fn next_live<T>(receiver: &mut mpsc::Receiver<T>) -> Option<T> {
 enum Action {
     Resume,
     Input(Vec<u8>),
-    Resize(u32, u32),
+    Resize(u32, u32, u32, u32),
     Rekey,
 }
 mod command;
@@ -281,12 +281,12 @@ async fn run(
     route: Vec<Request>,
     options: Options,
     session_name: String,
-    size: (u32, u32),
+    size: (u32, u32, u32, u32),
     mut requests: mpsc::Receiver<Auxiliary>,
     mut input: mpsc::Receiver<Action>,
     output: Output,
 ) -> Result<(), i32> {
-    let (cols, rows) = size;
+    let (cols, rows, pixels_x, pixels_y) = size;
     let count = route.len();
     let target = route.last().ok_or(-2)?.host.clone();
     if options.transport == 1 {
@@ -400,11 +400,16 @@ async fn run(
             ));
         }
         channel
-            .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
+            .request_pty(true, "xterm-256color", cols, rows, pixels_x, pixels_y, &[(russh::Pty::IUTF8, 1)])
             .await
             .map_err(|_| -6)?;
         for shell in [false, true] {
             if shell {
+                // Servers may ignore environment requests. Only wait for the shell or exec reply.
+                channel
+                    .set_env(false, "COLORTERM", "truecolor")
+                    .await
+                    .map_err(|_| -6)?;
                 if options.tmux_mode == 0 {
                     channel.request_shell(true).await.map_err(|_| -6)?;
                 } else {
@@ -465,7 +470,7 @@ async fn run(
         while let Some(action) = next_live(&mut input).await {
             match action {
                 Action::Input(data) => writer.data_bytes(data).await.map_err(|_| -7)?,
-                Action::Resize(w, h) => writer.window_change(w, h, 0, 0).await.map_err(|_| -7)?,
+                Action::Resize(w, h, x, y) => writer.window_change(w, h, x, y).await.map_err(|_| -7)?,
                 // A late reply after suspension is not proof of disconnection.
                 // Keep reading and writing while normal keepalive policy decides.
                 Action::Resume => ssh.send_keepalive(true).await.map_err(|_| -7)?,
@@ -550,6 +555,22 @@ pub unsafe extern "C" fn moth_open_route(
     cols: u32,
     rows: u32,
 ) -> *mut Live {
+    unsafe { moth_open_route_pixels(endpoints, count, options, session, cols, rows, 0, 0) }
+}
+
+/// # Safety
+/// Same borrowed route and string requirements as moth_open_route.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn moth_open_route_pixels(
+    endpoints: *const Endpoint,
+    count: usize,
+    options: Options,
+    session: *const c_char,
+    cols: u32,
+    rows: u32,
+    pixels_x: u32,
+    pixels_y: u32,
+) -> *mut Live {
     let start = || {
         let read = |p: *const c_char| {
             if p.is_null() {
@@ -623,7 +644,7 @@ pub unsafe extern "C" fn moth_open_route(
                 {
                     runtime.block_on(async {
                         let roaming = matches!(options.transport, 2 | 3);
-                        let session = run(route, options, name, (cols,rows), requests, input, output.clone());
+                        let session = run(route, options, name, (cols,rows,pixels_x,pixels_y), requests, input, output.clone());
                         tokio::pin!(session);
                         tokio::select! {
                             biased;
@@ -655,6 +676,15 @@ pub unsafe extern "C" fn moth_open_route(
 }
 
 /// # Safety
+/// Serial use of a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn moth_resize(
+    handle: &Live, cols: u32, rows: u32, pixels_x: u32, pixels_y: u32,
+) -> bool {
+    cols > 0 && rows > 0 && handle.tx.try_send(Action::Resize(cols, rows, pixels_x, pixels_y)).is_ok()
+}
+
+/// # Safety
 /// Serial use of a live handle. Data must be readable for len bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn moth_write(
@@ -670,7 +700,7 @@ pub unsafe extern "C" fn moth_write(
         }
         Action::Input(unsafe { std::slice::from_raw_parts(data, len) }.to_vec())
     } else if cols > 0 && rows > 0 {
-        Action::Resize(cols, rows)
+        Action::Resize(cols, rows, 0, 0)
     } else {
         Action::Rekey
     };
@@ -768,7 +798,7 @@ fn close_releases_stalled_greeting_and_full_output_queue() {
             stream.read_line(&mut greeting).unwrap();
             assert!(greeting.starts_with("SSH-2.0-"));
             live.tx.try_send(Action::Resume).unwrap();
-            live.tx.try_send(Action::Resize(90, 30)).unwrap();
+            live.tx.try_send(Action::Resize(90, 30, 0, 0)).unwrap();
         } else {
             // Stop polling the display until the worker stalls on output.
             use std::io::Write;

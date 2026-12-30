@@ -1321,7 +1321,12 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
     var lastNotice = -Double.infinity
     var noticeID = UUID()
     @Published var limitFingerprinting = true {
-        didSet { view?.getTerminal().limitFingerprinting = limitFingerprinting }
+        didSet {
+            guard let view else { return }
+            view.getTerminal().limitFingerprinting = limitFingerprinting
+            let grid = view.getTerminal().getDims()
+            sizeChanged(source:view,newCols:grid.cols,newRows:grid.rows)
+        }
     }
     var permissions = ServerPermissions()
     var acceptsRemoteClipboard: Bool { ready && visible && !backgrounded && permissions.clipboard }
@@ -1585,7 +1590,7 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
 
     private func begin(_ d:Destination,_ route:[Login],attaching:Bool) {
         let grid = view?.window == nil ? nil : view?.getTerminal().getDims()
-        connection = Login.open(route,destination:d,session:remoteSession,attaching:attaching,grid:grid)
+        connection = Login.open(route,destination:d,session:remoteSession,attaching:attaching,grid:grid,pixels:grid.map { terminalPixels($0.cols,$0.rows) } ?? (0,0))
         guard connection != nil else {
             status = String(localized:"Could not start connection.")
             stop()
@@ -1756,7 +1761,7 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
                 if let sshTarget { LocationLog.shared.connected(generation,host:sshTarget.host) }
                 let size = view.getTerminal().getDims()
                 terminalResize = TerminalResize()
-                terminalResize.request(size.cols,size.rows)
+                terminalResize.request(size.cols,size.rows,pixels:terminalPixels(size.cols,size.rows))
                 flushResize()
                 if let command, !command.isEmpty {
                     self.command = nil
@@ -1882,16 +1887,21 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
             stop()
         }
     }
+    private func terminalPixels(_ cols:Int, _ rows:Int) -> (width:UInt32,height:UInt32) {
+        guard !limitFingerprinting, let view, let cell = view.cellSizeInPixels(source:view.getTerminal()) else { return (0,0) }
+        return (UInt32(clamping:cols * cell.width),UInt32(clamping:rows * cell.height))
+    }
+
     private func flushResize() {
         guard ready, let connection else { return }
-        terminalResize.flush { cols,rows in
-            moth_write(connection,nil,0,cols,rows)
+        terminalResize.flush { cols,rows,width,height in
+            moth_resize(connection,cols,rows,width,height)
         }
     }
     // A retiring view can still deliver queued callbacks during a shell change.
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
         guard source === view, ready else { return }
-        terminalResize.request(newCols,newRows)
+        terminalResize.request(newCols,newRows,pixels:terminalPixels(newCols,newRows))
     }
     func clearReviews() {
         if pendingPaste != nil { pendingPaste = nil }
@@ -1973,6 +1983,12 @@ private struct PasteReview:View {
 }
 
 private final class RemoteTerminalView: TerminalView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let grid = getTerminal().getDims()
+        session?.sizeChanged(source:self,newCols:grid.cols,newRows:grid.rows)
+    }
+
     override var accessibilityValue: String? {
         get { accessibleViewportText }
         set { super.accessibilityValue = newValue }

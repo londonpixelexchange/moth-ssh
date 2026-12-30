@@ -61,7 +61,7 @@ pub(super) async fn run(
                 dirty=true;
                 match action{
                     Some(Action::Input(data))=>session.send_input(&data),
-                    Some(Action::Resize(w,h))=>session.send_resize(w as i32,h as i32),
+                    Some(Action::Resize(w,h,..))=>session.send_resize(w as i32,h as i32),
                     Some(Action::Resume)=>{
                         session.roam_now();
                         let mut frame = session.repaint();

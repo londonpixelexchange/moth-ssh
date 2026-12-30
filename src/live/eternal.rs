@@ -272,7 +272,7 @@ impl Session {
                         None=>return self.send(&mut tx,11,Vec::new()).await,
                         Some(Action::Resume)=>(0,vec![]),
                         Some(Action::Input(data))=>(1,Payload{data}.encode_to_vec()),
-                        Some(Action::Resize(w,h))=>(2,Window{rows:h as i32,cols:w as i32}.encode_to_vec()),
+                        Some(Action::Resize(w,h,..))=>(2,Window{rows:h as i32,cols:w as i32}.encode_to_vec()),
                         Some(Action::Rekey)=>continue,
                     }
                 };
