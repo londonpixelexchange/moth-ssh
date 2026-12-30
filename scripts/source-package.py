@@ -54,7 +54,7 @@ def project():
     ))
     for face in ("Regular", "Bold", "Italic", "BoldItalic"):
         shared.add(Path(f"Moth/Resources/Fonts/WumpusMonoPro-{face}.ttf"))
-    for test in ("TerminalTestHarness", "HistoryTests", "MothSearchTests", "MothAlternateHistoryTests",
+    for test in ("TerminalTestHarness", "TerminalPrivacyTests", "HistoryTests", "MothSearchTests", "MothAlternateHistoryTests",
                  "DecrqssLimitTests", "ImageAndKittySecurityTests", "ReflowNarrowerBoundsTests",
                  "UntrustedInputLimitsTests"):
         shared.add(Path(f"Vendor/SwiftTerm/Tests/SwiftTermTests/{test}.swift"))

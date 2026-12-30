@@ -2,8 +2,8 @@
 
 Native iPhone and iPad terminal prototype. The Moth scheme uses the adjacent
 moth-app checkout for the SwiftTerm package, Wumpus Mono Pro faces and Nerd
-Font symbols. Use Moth 0.40.0 or a later checkout with the SwiftTerm security
-fixes. Remote sessions accept direct Kitty graphics data and disallow regular
+Font symbols. Use Moth 0.41.0 or later for SwiftTerm terminal query filtering
+and counters. Remote sessions accept direct Kitty graphics data and disallow regular
 files, temporary files and local shared memory as image sources.
 The app connects directly to an SSH server and requests an
 interactive xterm-256color PTY. Use trusted test environments during development.

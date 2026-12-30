@@ -19,7 +19,7 @@ import Foundation
         var destination = Destination(host:"example.invalid",user:"test",identityID:main,initialCommand:"echo hello")
         destination.hops = [JumpHost(host:"jump.invalid",user:"guest",identityID:hop)]
         let server = Host(address:destination,group:"Work",favourite:true,lastUsed:Date(),connections:[Date()],
-                          theme:"moth-dark",badge:ServerBadge(type:"Symbol",symbol:"star"),boardID:board.id)
+                          theme:"moth-dark",limitFingerprinting:false,badge:ServerBadge(type:"Symbol",symbol:"star"),boardID:board.id)
         precondition(library.save(server) && library.toggleFolder("Work") && library.saveFolder("Empty") != nil)
         prefs.set(17,forKey:"appearance.size")
         prefs.set(ScrollbackLimit.unlimited,forKey:ScrollbackLimit.key)
@@ -103,6 +103,7 @@ import Foundation
         precondition(loaded.groups.contains("Empty") && loaded.foldedFolders.contains("Work"))
         precondition(copy.address.identityID == local && copy.address.hops[0].identityID == via)
         precondition(copy.address.initialCommand == destination.initialCommand && copy.badge == server.badge && copy.theme == server.theme)
+        precondition(copy.limitFingerprinting == false)
         precondition(copy.boardID == saved.active && saved.current.macros == board.macros)
         precondition(prefs.object(forKey:"example.unrelated") == nil)
         // An unrelated local identity with the same ID must never be selected
