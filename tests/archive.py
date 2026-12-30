@@ -86,7 +86,7 @@ info = read(app / "Info.plist")
 for key, expected in {
     "CFBundleIdentifier": "dev.getmoth.ssh",
     "CFBundleShortVersionString": "1.1.0",
-    "CFBundleVersion": "2",
+    "CFBundleVersion": "3",
     "CFBundleDisplayName": "Moth",
     "CFBundleSupportedPlatforms": ["iPhoneOS"],
     "MinimumOSVersion": "17.0",

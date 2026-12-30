@@ -26,7 +26,11 @@ Exporting an SFTP file creates a separate copy. Files saved to the Moth document
 
 If you enable automatic exchange, Moth reads and updates the encrypted file in your chosen folder while the app is active. It saves the passphrase in this device’s Keychain and keeps an encrypted local copy to compare changes. Stopping sync removes both. Delete the shared file separately.
 
-Adding an SFTP server to Files stores its password in this device’s Keychain for the Files extension. Files can list folders and download files independently of an open terminal. Remove the location in Moth to delete this password. Files may cache content and copies you save elsewhere remain available.
+If you add an SFTP server to Files, the Files extension can list folders and download files without an open terminal. Access is read-only. If you choose a password or a Keychain-only SSH key, Moth stores the password or a copy of the private key in this device’s Keychain for the extension to use while the device is unlocked.
+
+For an SSH key protected by Face ID or Touch ID, you authenticate in Moth to give the extension access for up to five minutes. The extension uses the key in memory to open the SFTP session without saving a separate copy in the Keychain.
+
+Remove from Files revokes the extension’s access and removes its saved password or key copy. Your original SSH key stays in Moth. Files may cache content, and copies you save elsewhere remain available.
 
 A Spotlight listing shares a server’s displayed name with the on-device search index. A widget can show the name you enter. A Live Activity can show your chosen title, elapsed time, progress and exit status on the Lock Screen and in the Dynamic Island. Shortcuts can receive command output and transferred files.
 
