@@ -756,7 +756,7 @@ struct Client: View {
         guard !active, valid else { return }
         problem = ""
         if destination.mode == .telnet {
-            wire.start(destination,route:[Login(node:destination.target)])
+            wire.start(destination,route:[Login(node:destination.target)],limitFingerprinting:savedProfile?.limitFingerprinting ?? true)
             checking = false; sessionID = UUID(); active = true
             return
         }
@@ -797,7 +797,7 @@ struct Client: View {
             guard record.destination.sameConnection(destination) else { return nil }
             return record.remoteSession
         }
-        wire.start(destination, route:route, restoring:restored)
+        wire.start(destination, route:route, restoring:restored, limitFingerprinting:savedProfile?.limitFingerprinting ?? true)
         if !checking { jumpSecrets = JumpSecrets(); input.replaceKey() }
         sessionID = UUID()
         active = true
@@ -814,6 +814,9 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
     var progress = ProgramStatus()
     var lastNotice = -Double.infinity
     var noticeID = UUID()
+    @Published var limitFingerprinting = true {
+        didSet { view?.getTerminal().limitFingerprinting = limitFingerprinting }
+    }
     var permissions = ServerPermissions()
     var acceptsRemoteClipboard: Bool { ready && visible && !backgrounded && permissions.clipboard }
     var clipboardOffer = RemoteClipboard()
@@ -990,7 +993,7 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
     }
 
 
-    func start(_ d: Destination, route:[Login], restoring:String? = nil) {
+    func start(_ d: Destination, route:[Login], restoring:String? = nil, limitFingerprinting:Bool = true) {
         stop()
         clipboardOffer = RemoteClipboard()
         permissions = ServerPermissions(d)
@@ -998,6 +1001,7 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
         progress = ProgramStatus(); program = ""
         messages = RemoteNotices(); noticeID = UUID()
         view = nil
+        self.limitFingerprinting = limitFingerprinting
         ended = nil
         offered = nil
         details = ""
@@ -1362,6 +1366,7 @@ struct Screen: UIViewRepresentable {
     func makeCoordinator() -> Cache { Cache() }
     func makeUIView(context: Context) -> TerminalView {
         let terminal = RemoteTerminalView(frame: CGRect(x: 0, y: 0, width: 360, height: 360))
+        terminal.getTerminal().limitFingerprinting = wire.limitFingerprinting
         // Remote programs may send image bytes, never paths or local shared memory.
         terminal.getTerminal().options.kittyGraphics.localMediaPolicy = []
         terminal.isAccessibilityElement = true

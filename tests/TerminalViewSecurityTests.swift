@@ -13,6 +13,16 @@ struct TerminalViewSecurityTests {
         return (0..<lines.count).contains { (lines[$0].images?.count ?? 0) > 0 }
     }
 
+    @Test func privacyIncludesDynamicColoursAndUIKitGeometry() {
+        let view = makeView()
+        let terminal = view.getTerminal()
+        terminal.limitFingerprinting = true
+        view.feed(text:"\u{1b}]21;selection_foreground=?;cursor_text=?;99=?\u{7}\u{1b}[16t")
+        #expect(terminal.queryCounts.standardisedColours == 3)
+        #expect(terminal.queryCounts.blockedPixels == 1)
+        #expect(terminal.queryCounts.allowedColours == 0)
+    }
+
     @Test func accessibleOutputFollowsTheViewport() {
         let view = makeView()
         view.feed(text:"hello 界\r\n\u{1b}[8msecret\u{1b}[28mvisible")

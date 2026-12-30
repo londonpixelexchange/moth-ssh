@@ -93,6 +93,16 @@ struct SessionPanel:View {
     @State private var clipboard = false
     @State private var notices = false
     @State private var denied = false
+
+    private func queryCount(_ name:LocalizedStringKey,_ outcome:LocalizedStringKey,_ count:UInt64) -> some View {
+        LabeledContent {
+            Text(verbatim:String(count)).monospacedDigit()
+        } label: {
+            Text(name)
+            Text(outcome)
+        }
+    }
+
     var body:some View {
         NavigationStack {
             Form {
@@ -126,6 +136,20 @@ struct SessionPanel:View {
                     if denied, let url = URL(string:UIApplication.openSettingsURLString) { Link("Open Settings",destination:url) }
                 }
                 if let terminal = wire.view?.getTerminal() {
+                    Section("Terminal queries") {
+                        Toggle("Limit terminal fingerprinting",isOn:$wire.limitFingerprinting)
+                        TimelineView(.periodic(from:.now,by:1)) { _ in
+                            let counts = terminal.queryCounts
+                            VStack(alignment:.leading,spacing:8) {
+                                queryCount("Screen checksum","Blocked",counts.blockedChecksums)
+                                queryCount("Pixel dimensions","Blocked",counts.blockedPixels)
+                                queryCount("Pixel dimensions","Allowed",counts.allowedPixels)
+                                queryCount("Colours","Standardised",counts.standardisedColours)
+                                queryCount("Colours","Allowed",counts.allowedColours)
+                                queryCount("Cursor position","Allowed",counts.cursorPositions)
+                            }.font(.subheadline)
+                        }
+                    }
                     Section("Shell") {
                         if !wire.directory.isEmpty { Text(verbatim:wire.directory).textSelection(.enabled) }
                         if !wire.program.isEmpty { Text(verbatim:wire.program) }

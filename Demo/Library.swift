@@ -589,6 +589,8 @@ struct SaveHost: View {
                         LabeledContent("Server icon") { BadgeView(badge:host.badge ?? ServerBadge(),size:34) }
                     }
                     Toggle("Favourite", isOn: $host.favourite)
+                    Toggle("Limit terminal fingerprinting",isOn:Binding(
+                        get:{ host.limitFingerprinting ?? true }, set:{ host.limitFingerprinting = $0 }))
                 }
                 Section("Appearance & input") {
                     Picker("Keyboard",selection:$host.boardID) {

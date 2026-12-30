@@ -10,6 +10,12 @@ import Foundation
         let two = Host(address:Destination(host:"two.invalid",user:"u"),group:"Lab")
         let plain = Host(address:Destination(host:"other.invalid",user:"u"))
         try JSONEncoder().encode([one,two,plain]).write(to:folderFile)
+        let olderHosts = try JSONDecoder().decode([Host].self,from:Data(contentsOf:folderFile))
+        precondition(olderHosts.allSatisfy { $0.limitFingerprinting ?? true })
+        var custom = one
+        custom.limitFingerprinting = false
+        let restored = try JSONDecoder().decode(Host.self,from:JSONEncoder().encode(custom))
+        precondition(restored.limitFingerprinting == false)
         let folders = Library(storage:folderFile)
         precondition(folders.saveFolder("  Home  ") == "Home")
         precondition(folders.saveFolder("home") == nil && folders.saveFolder(" ") == nil)

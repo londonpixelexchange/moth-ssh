@@ -98,6 +98,23 @@ permissions start off and can be enabled from the session title panel.
 Verified SSH routes remember these choices by account, endpoint and host
 fingerprints. Other connections use temporary permission scopes.
 
+### Terminal fingerprint resistance
+
+**Limit terminal fingerprinting** is on by default, including for Quick
+Connect and older saved servers. Edit a saved server to set the default for
+future connections. Tap the session title and open **Terminal queries** to
+change it for the current session or see counts of allowed, standardised
+and blocked queries. These counts stay in memory and contain no reply data.
+
+With protection enabled, programs get a standard palette and contrasting
+black and white colours based on the background brightness (OSC 4, 10–12
+and 21). This changes replies only. Pixel size queries (CSI 14, 15 and 16 t)
+go unanswered. Screen checksum requests are always blocked.
+
+Programs can still read the character grid and cursor position. Text width,
+response timing and supported features can still identify a terminal.
+Some image viewers may fall back to approximate sizing.
+
 ### Session recovery
 
 Moth keeps the existing SSH connection across app switches. With keepalives

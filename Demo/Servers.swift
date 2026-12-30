@@ -435,6 +435,8 @@ struct Host: Codable, Identifiable, Hashable {
     var connections: [Date]?
     var history: [Date] { connections ?? lastUsed.map { [$0] } ?? [] }
     var theme = ""
+    // Missing on older saved hosts. Quick connections also default to protection.
+    var limitFingerprinting: Bool?
     var badge: ServerBadge?
     var boardID: UUID?
 
