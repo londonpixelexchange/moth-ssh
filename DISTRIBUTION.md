@@ -1,4 +1,4 @@
-Moth SSH 0.1.0 (1)
+Moth SSH 1.1.0 (2)
 
 Copyright 2026 T E Vaughan
 
@@ -17,7 +17,7 @@ Corresponding Source
 The source for this build, including the modified SwiftTerm library,
 native Mosh build scripts and dependency sources, is available free of
 charge in the Moth SSH source package at
-https://github.com/londonpixelexchange/moth-ssh/releases/tag/0.1.0
+https://github.com/londonpixelexchange/moth-ssh/releases/tag/1.1.0
 
 See README.md for build instructions. Moth SSH is licensed under the GNU
 GPL version 3 or later. See LICENSE and APP-STORE-EXCEPTION.md. Upstream

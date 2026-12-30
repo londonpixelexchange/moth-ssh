@@ -14,8 +14,20 @@ Optional features
 
 Connection locations is off by default. If enabled with permission, Moth uses location while SSH is connected, including in the background, to show where you connected. It retains up to 100 approximate locations with server names and times. It excludes that history from device backups. Open Connection locations in the session menu to turn recording off and clear existing history.
 
-Server clipboard writes and server notifications are off by default. If enabled, remote text may appear on the system clipboard or in notifications visible on the lock screen. Moth blocks remote requests to read the clipboard. Pasting sends the pasted text to the current session.
+Server clipboard writes and server notifications are off by default. If enabled, remote text may appear on the system clipboard or in notifications visible on the lock screen. Moth blocks remote requests to read the clipboard. Pasting sends the pasted text to the current session. When you turn on Broadcast input, typed keys go to every session you confirm. Stop broadcasting before typing private information.
 
 Files you export
 
 Encrypted backups can contain server addresses, commands, macros and, if selected, private keys. Moth excludes connection passwords, key passphrases, location history and terminal contents from these backups. Your chosen storage provider may sync exported files. Delete copies there separately. Keep your backup passphrase safe. The developer cannot recover it.
+
+Optional integrations
+
+Exporting an SFTP file creates a separate copy. Files saved to the Moth documents folder are visible in Files and through device file sharing. Delete those copies separately. The encrypted exchange file includes server settings, commands, keyboard macros and key references. It excludes private keys and connection history.
+
+If you enable automatic exchange, Moth reads and updates the encrypted file in your chosen folder while the app is active. It saves the passphrase in this device’s Keychain and keeps an encrypted local copy to compare changes. Stopping sync removes both. Delete the shared file separately.
+
+Adding an SFTP server to Files stores its password in this device’s Keychain for the Files extension. Files can list folders and download files independently of an open terminal. Remove the location in Moth to delete this password. Files may cache content and copies you save elsewhere remain available.
+
+A Spotlight listing shares a server’s displayed name with the on-device search index. A widget can show the name you enter. A Live Activity can show your chosen title, elapsed time, progress and exit status on the Lock Screen and in the Dynamic Island. Shortcuts can receive command output and transferred files.
+
+If enabled, Handoff shares the host, port, username and tmux session name with nearby devices using your Apple Account. Handoff does not transfer passwords or private keys.

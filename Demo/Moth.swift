@@ -1,3 +1,6 @@
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
 import SwiftUI
 import Network
 import UserNotifications
@@ -10,13 +13,38 @@ import UniformTypeIdentifiers
 @main struct Moth: App {
     @StateObject private var library = Library()
     @StateObject private var boards = Boards()
+    @StateObject private var layouts = WorkspaceStore()
+    @StateObject private var serverIndex = ServerIndex()
     @Environment(\.scenePhase) private var scenePhase
-    init() { TerminalFonts.prepare(); UNUserNotificationCenter.current().delegate = NoticePresenter.shared }
+    init() {
+        #if canImport(ActivityKit)
+        // Live sessions do not survive process termination.
+        for activity in Activity<CommandClock>.activities {
+            Task { await activity.end(nil,dismissalPolicy:.immediate) }
+        }
+        #endif
+        TerminalFonts.prepare(); UNUserNotificationCenter.current().delegate = NoticePresenter.shared }
     var body: some Scene {
-        WindowGroup { Workspace().environmentObject(library).environmentObject(boards) }
+        WindowGroup(id:"terminal") {
+            Workspace().environmentObject(library).environmentObject(boards).environmentObject(layouts)
+                .environmentObject(serverIndex)
+                .onChange(of:library.hosts,initial:true) {
+                    if library.loaded {
+                        serverIndex.refresh(library.hosts)
+                        #if os(iOS)
+                        Task {await FilesAccount.revokeChanged(library)}
+                        #endif
+                    }
+                }
+        }
             .onChange(of:scenePhase, initial:true) { _, phase in
+                AutomaticExchange.shared.scene(phase == .active,library:library,boards:boards,layouts:layouts)
                 if phase == .active { BellService.shared.clearBadge() }
             }
+        WindowGroup(id:"saved-terminal",for:UUID.self) { $layout in
+            Workspace(layoutID:layout).environmentObject(library).environmentObject(boards)
+                .environmentObject(layouts).environmentObject(serverIndex)
+        }
     }
 }
 
@@ -44,7 +72,15 @@ struct Client: View {
     let startingHost: Host?
     let tab: UUID
     let current: Bool
+    let paneVisible:Bool
     let systemDark: Bool
+    let sidebar: Binding<Bool>?
+    let split: Bool
+    let paneToken:String
+    let compactTabs: Bool
+    let paneSize: CGSize
+    let workspaceWidth:CGFloat
+    let newSession:()->Void
     let backToServers: (UUID,Bool) -> Void
     let closeTab: () -> Void
     @AppStorage("session.keepEnded") private var keepEnded = false
@@ -53,6 +89,7 @@ struct Client: View {
     @EnvironmentObject var library: Library
     @AppStorage("appearance.palette") private var selected = "moth-dark"
     @AppStorage("appearance.size") private var size = 14
+    private var shortLandscape: Bool { paneSize.width > paneSize.height && paneSize.height < 500 }
     @AppStorage("appearance.cursor") private var cursor = Cursor.block
     @AppStorage("appearance.blink") private var blink = true
     @AppStorage("terminal.defaultPolicy") private var defaultPolicy = 0
@@ -74,6 +111,8 @@ struct Client: View {
     @State private var installingKey = false
     @State private var appearance = false
     @State private var searching = false
+    @EnvironmentObject private var sessions: SessionDirectory
+    @State private var jump: SearchJump?
     private var palette: Palette {
         Palette.named(customTheme.isEmpty ? selected : customTheme, dark: systemDark)
     }
@@ -103,10 +142,138 @@ struct Client: View {
         saving = savedProfile?.editorDraft(destination:destination,theme:customTheme,boardID:boardID,live:active)
             ?? Host(address:destination,theme:customTheme,boardID:boardID)
     }
+    @State private var marks = SearchMarks()
+    @State private var showingActions = false
+    @State private var historyOpen = false
+    @State private var chosenAction: String?
+    private var actions: [SessionAction] {
+        var result = [
+            SessionAction(String(localized:"Find in scrollback"),"magnifyingglass") { searching = true },
+            SessionAction(String(localized:"Workspace"),"rectangle.3.group") { sessions.managing = true },
+            SessionAction(String(localized:"Saved servers"),"server.rack") { backToServers(tab,active) },
+            SessionAction(String(localized:"Terminal title"),"pencil") { sessionPanel = true },
+            SessionAction(String(localized:"Connection details"),"lock.shield") { inspector = true },
+            SessionAction(String(localized:"Keyboards"),"keyboard") { editor = true },
+            SessionAction(String(localized:"Connection locations"),"location.circle") { locations = true },
+            SessionAction(String(localized:"Appearance & input"),"paintpalette") { appearance = true }
+        ]
+        if tabs.items.count > 1 {
+            result.append(SessionAction(String(localized:"Find in scrollback") + " · " + String(localized:"All Tabs"),
+                                        "rectangle.stack.badge.magnifyingglass") { sessions.findAll = true })
+        }
+        if wire.ready && tabs.items.filter(\.online).count > 1 {
+            result.append(SessionAction(String(localized:"Broadcast input"),"antenna.radiowaves.left.and.right") {
+                sessions.choosingTargets = true
+            })
+        }
+        if wire.view?.getTerminal().shellCommands.isEmpty == false {
+            result.append(SessionAction(String(localized:"Command History"),"clock.arrow.circlepath") { historyOpen = true })
+        }
+        if wire.hasSelection {
+            result.append(SessionAction(String(localized:"Copy"),"doc.on.doc") { wire.view?.copy(nil) })
+        }
+        if wire.ready {
+            result.append(SessionAction(String(localized:"Paste"),"doc.on.clipboard") { wire.view?.paste(nil) })
+            if wire.sshTarget != nil {
+                result.append(SessionAction("SFTP","folder") { files = true })
+                result.append(SessionAction(String(localized:"Port forwarding"),"arrow.left.arrow.right") { forwarding = true })
+                result.append(SessionAction(String(localized:"Install public key"),"key.fill") {
+                    wire.installation = nil
+                    installingKey = true
+                })
+            }
+        }
+        if tabs.items.count < 6 {
+            result.append(SessionAction(String(localized:"New session"),"plus.rectangle.on.rectangle") { newSession() })
+        }
+        if valid && afterFixture == nil {
+            result.append(SessionAction(String(localized:"Save Host"),"star") { save() })
+        }
+        return result
+    }
+
+    private func sidebarButton(_ visible:Binding<Bool>) -> some View {
+        Button { visible.wrappedValue.toggle() } label: {
+            Image(systemName:"sidebar.left").frame(width:44,height:44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Servers")
+        .accessibilityAddTraits(visible.wrappedValue ? .isSelected : [])
+        .keyboardShortcut(current ? KeyboardShortcut("s",modifiers:[.command,.control]) : nil)
+    }
+
+    private var shortcuts:[SessionShortcut] {
+        var keys = [SessionShortcut("k",String(localized:"Command palette")) { showingActions = true },
+                    SessionShortcut("f",String(localized:"Find in scrollback")) { searching = true },
+                    SessionShortcut("w",String(localized:"Disconnect")) { closeTab() }]
+        if tabs.items.count < 6 {
+            keys.append(SessionShortcut("t",String(localized:"New session")) { newSession() })
+        }
+        if let sidebar {
+            keys.append(SessionShortcut("d",split ? String(localized:"Open tabs") : String(localized:"Split right")) {
+                sidebar.wrappedValue = false
+                tabs.toggleSplit()
+            })
+            keys.append(SessionShortcut("d",split ? String(localized:"Change split direction") : String(localized:"Split below"),[.command,.shift]) {
+                sidebar.wrappedValue = false
+                if split {tabs.changeAxis()} else {tabs.toggleSplit(stacked:true)}
+            })
+        }
+        guard tabs.items.count > 1 else { return keys }
+        keys.append(SessionShortcut("f",String(localized:"Find in scrollback") + " · " + String(localized:"All Tabs"),
+                                    [.command,.shift]) { sessions.findAll = true })
+        for (index,item) in tabs.items.enumerated() {
+            keys.append(SessionShortcut(String(index+1),item.sessionTitle ?? item.title) { tabs.selectFromStrip(item.id) })
+        }
+        for backwards in [true,false] {
+            let title = backwards ? String(localized:"Previous") : String(localized:"Next")
+            let cycle = {
+                guard let i = tabs.items.firstIndex(where:{ $0.id == tab }) else { return }
+                let count = tabs.items.count
+                tabs.selectFromStrip(tabs.items[(i + (backwards ? count-1 : 1)) % count].id)
+            }
+            keys.append(SessionShortcut(backwards ? UIKeyCommand.inputLeftArrow : UIKeyCommand.inputRightArrow,
+                String(localized:"Move") + (backwards ? " ←" : " →"),[.command,.alternate,.shift]) {
+                tabs.moveAdjacent(tab,backwards:backwards)
+            })
+            keys.append(SessionShortcut(backwards ? "[" : "]",title,[.command,.shift],cycle))
+            keys.append(SessionShortcut("\t",title,backwards ? [.control,.shift] : .control,cycle))
+        }
+        if split, let pair = tabs.pair {
+            let dimension=pair.vertical ? String(localized:"Height") : String(localized:"Width")
+            let arrows=pair.vertical ? (" ↑"," ↓") : (" ←"," →")
+            for (key,step) in [("[",-0.05),("]",0.05)] {
+                keys.append(SessionShortcut(key,dimension+(step<0 ? arrows.0 : arrows.1),[.command,.control]) {
+                    guard let current=tabs.pair,current.contains(tab),tabs.selected==tab else {return}
+                    tabs.resize(current,share:current.adjusted(in:workspaceWidth,step:step))
+                })
+            }
+            keys.append(SessionShortcut("0",dimension+" · 50%",[.command,.control]) {
+                tabs.resize(pair,share:0.5)
+            })
+            let first=pair.vertical ? UIKeyCommand.inputUpArrow : UIKeyCommand.inputLeftArrow
+            let second=pair.vertical ? UIKeyCommand.inputDownArrow : UIKeyCommand.inputRightArrow
+            for (arrow,id) in [(first,pair.left),(second,pair.right)] {
+                guard let item = tabs.items.first(where:{ $0.id == id }) else { continue }
+                let select = { tabs.selectFromStrip(id) }
+                let title = item.sessionTitle ?? item.title
+                keys.append(SessionShortcut(arrow,title,[.command,.alternate],select))
+                keys.append(SessionShortcut(id == pair.left ? "[" : "]",title,.command,select))
+            }
+        }
+        return keys
+    }
+
     var tools: some View {
         Menu {
+            if active {
+                Button(wire.state.hasSession ? "Disconnect" : "End session", systemImage:"xmark.circle", role:.destructive) {
+                    guard current, active else { return }
+                    closeTab()
+                }
+            }
+            NewTerminalWindow()
             Button("Saved servers", systemImage:"server.rack") { backToServers(tab,active) }
-            Button("New session", systemImage: "plus.rectangle.on.rectangle") { tabs.openFromUI() }
+            Button("New session", systemImage: "plus.rectangle.on.rectangle") { newSession() }
                 .disabled(tabs.items.count >= 6)
             if active {
                 if wire.ready && wire.sshTarget != nil {
@@ -115,13 +282,50 @@ struct Client: View {
                         installingKey = true
                     }
                 }
+                if current {
+                    Button("Command palette", systemImage:"command") { showingActions = true }
+                        .keyboardShortcut(wire.ready && !searching ? nil : KeyboardShortcut("k",modifiers:.command))
+                }
+                Button("Workspace",systemImage:"rectangle.3.group") { sessions.managing = true }
+                if wire.ready && tabs.items.filter(\.online).count > 1 {
+                    Button("Broadcast input",systemImage:"antenna.radiowaves.left.and.right") {
+                        sessions.broadcast = nil
+                        sessions.choosingTargets = true
+                    }
+                }
                 Button("Copy",systemImage:"doc.on.doc") { wire.view?.copy(nil) }
                     .disabled(!wire.hasSelection)
                 Button("Paste",systemImage:"doc.on.clipboard") { wire.view?.paste(nil) }
                     .disabled(!wire.ready)
+                #if canImport(ActivityKit)
+                if wire.ready && (wire.clock != nil || wire.trackingStart != nil) {
+                    Toggle(isOn:Binding(get:{ wire.clock != nil },set:{ enabled in
+                        if enabled {
+                            if !wire.startClock(themeID:palette.id) { sessionPanel = true }
+                        } else { wire.endClock() }
+                    })) { Label("Track in Live Activity",systemImage:"timer") }
+                }
+                #endif
                 Button("Terminal title",systemImage:"pencil") { sessionPanel = true }
+                if wire.view?.getTerminal().shellCommands.isEmpty == false {
+                    Button("Command History",systemImage:"clock.arrow.circlepath") { historyOpen = true }
+                }
                 Button("Find in scrollback", systemImage: "magnifyingglass") { searching.toggle() }
+                if tabs.items.count > 1 {
+                    Button { sessions.findAll = true } label: {
+                        Label {
+                            Text("Find in scrollback") + Text(verbatim:" · ") + Text("All Tabs")
+                        } icon: { Image(systemName:"rectangle.stack.badge.magnifyingglass") }
+                    }.keyboardShortcut(current && (!wire.ready || searching) ? KeyboardShortcut("f",modifiers:[.command,.shift]) : nil)
+                }
+                if handoffFields != nil {
+                    handoffSwitch
+                }
                 Button("Connection details", systemImage: "lock.shield") { inspector = true }
+                if wire.sshTarget != nil && wire.ready {
+                    Button {files=true} label:{ Label { Text(verbatim:"SFTP") } icon:{Image(systemName:"folder")} }
+                    Button("Port forwarding",systemImage:"arrow.left.arrow.right") { forwarding = true }
+                }
             } else {
                 Button("Clear form", systemImage: "eraser") { select(nil) }
             }
@@ -131,16 +335,10 @@ struct Client: View {
             Button("Keyboards", systemImage: "keyboard") { editor = true }
             Button("Connection locations", systemImage:"location.circle") { locations = true }
             Button("Appearance & input", systemImage: "paintpalette") { appearance = true }
-            if active {
-                Button(wire.state.hasSession ? "Disconnect" : "End session", systemImage:"xmark.circle", role:.destructive) {
-                    guard current, active else { return }
-                    closeTab()
-                }
-            }
         } label: {
-            if active { Image(systemName:"ellipsis.circle").frame(width:44,height:44).contentShape(Rectangle()) }
-            else { Image(systemName:"ellipsis") }
+            Image(systemName:"ellipsis.circle").frame(width:44,height:44).contentShape(Rectangle())
         }
+        .menuOrder(.fixed)
         .accessibilityLabel("Session menu")
     }
 
@@ -154,7 +352,53 @@ struct Client: View {
     @State private var active = false
     @State private var started = false
     @State private var inspector = false
+    @State private var handoff=false
+    private var handoffSwitch:some View {
+        Toggle(isOn:$handoff) {
+            Label { Text(verbatim:"Handoff") } icon: { Image(systemName:"macbook.and.iphone") }
+        }
+    }
+
+    @ViewBuilder private var handoffRequirement:some View {
+        if !wire.ready {
+            Text("Connect")
+        } else if destination.mode != .ssh {
+            Text(verbatim:"SSH")
+        } else if !destination.hops.isEmpty {
+            Text("Direct")
+        } else if wire.sshTarget?.policy != 0 {
+            Text("Security") + Text(verbatim:" · ") + Text("Automatic")
+        } else if wire.remoteSession == nil {
+            Text("Use tmux") + Text(verbatim:" → ") + Text("New SSH Connection")
+        } else if !Self.validHandoffName(wire.sshTarget?.host ?? "",253,".-") {
+            Text("Host name")
+        } else if !Self.validHandoffName(wire.sshTarget?.user ?? "",64,"._-") {
+            Text("Username")
+        } else {
+            Text("Reconnect")
+        }
+    }
+    private static func validHandoffName(_ value:String,_ limit:Int,_ punctuation:String)->Bool {
+        !value.isEmpty && !value.hasPrefix("-") && value.utf8.count<=limit &&
+            value.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || punctuation.contains($0)) }
+    }
+
+    private var handoffFields:[String:String]? {
+        guard wire.ready,let target=wire.sshTarget,let session=wire.remoteSession,
+              destination.hops.isEmpty,target.policy==0,
+              target.sameLogin(as:destination.target),
+              destination.sshSession(restoring:session)==session else {return nil}
+        guard Self.validHandoffName(target.host,253,".-"),Self.validHandoffName(target.user,64,"._-"),let port=UInt16(target.port),port>0 else {return nil}
+        return ["host":target.host,"user":target.user,"port":String(port),"session":session]
+    }
+    @State private var files=false
+    @State private var forwarding = false
+    #if targetEnvironment(simulator) && DEBUG
+    // Measure the pane, independent of the focused keyboard's adaptive height.
+    @State private var keyboard = ProcessInfo.processInfo.environment["MOTH_TEST_STACKED"] != "1"
+    #else
     @State private var keyboard = true
+    #endif
     @State private var systemKeys = false
     @State private var problem = ""
     @State private var local: Destination?
@@ -170,7 +414,7 @@ struct Client: View {
                 // resize the shell again as soon as the login completes.
                 let inlineStatus = !wire.ready && wire.state.reservesKeyboard
                 VStack(spacing: 0) {
-                    HStack(spacing: 14) {
+                    HStack(spacing: split && paneSize.width < 400 ? 6 : 14) {
                         Button { backToServers(tab,active) } label: {
                             Image(systemName: "chevron.backward")
                                 .frame(width: 44, height: 44)
@@ -178,18 +422,35 @@ struct Client: View {
                         }
                         .padding(.horizontal, -10)
                         .accessibilityLabel("Saved servers")
+                        if compactTabs {
+                            Menu {
+                                ForEach(tabs.items) { item in
+                                    Button { tabs.selectFromStrip(item.id) } label: {
+                                        Text(verbatim:item.sessionTitle ?? item.title)
+                                        if item.id == tab { Image(systemName:"checkmark") }
+                                    }
+                                }
+                                Button("New session",systemImage:"plus") { newSession() }
+                                    .disabled(tabs.items.count >= 6)
+                            } label: {
+                                Image(systemName:"rectangle.on.rectangle").frame(width:44,height:44)
+                            }.accessibilityLabel("Open tabs")
+                        } else if let sidebar, !split { sidebarButton(sidebar) }
                         Circle().fill(wire.ended == .shellExit ? palette.text.opacity(0.4) : wire.ready ? palette.tint : .orange).frame(width: 7, height: 7)
                         Button { sessionPanel = true } label: {
                             Text(verbatim:inlineStatus ? wire.status : header)
                             .font(.system(.subheadline, design: .monospaced))
                             .lineLimit(1).truncationMode(.middle)
-                            .frame(minHeight:44).contentShape(Rectangle())
+                            .frame(maxWidth:split ? .infinity : nil,minHeight:44,alignment:.leading)
+                            .contentShape(Rectangle())
                         }.buttonStyle(.plain)
+                            .modifier(TabDrag(enabled:split && current,token:paneToken))
                             .accessibilityLabel(Text(verbatim:header))
                             .accessibilityValue(inlineStatus ? Text(verbatim:wire.status) : wire.state.accessibilityStatus)
-                        Spacer()
+                        if !split { Spacer() }
                         HStack(spacing:2) {
-                            tools
+                            if current { tools }
+                            else { Image(systemName:"ellipsis.circle").frame(width:44,height:44).accessibilityHidden(true) }
                             if wire.state.reservesKeyboard && !searching {
                                 Button {
                                     if systemKeys { systemKeys = false; keyboard = true }
@@ -201,39 +462,75 @@ struct Client: View {
                                 .accessibilityLabel("Toggle terminal keyboard")
                             }
                         }
-                    }.padding(.leading,14).padding(.trailing,6).frame(height:44)
+                    }.padding(.leading,shortLandscape ? 24 : 14)
+                        .padding(.trailing,shortLandscape ? 26 : 6).frame(height:44)
                         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     Divider()
+                    if !wire.forwards.isEmpty {
+                        Button {
+                            forwarding = true
+                        } label: {
+                            Label("Port forwarding",systemImage:"arrow.left.arrow.right")
+                            Text(verbatim:String(wire.forwards.count)).monospacedDigit()
+                        }.font(.caption.bold()).frame(minHeight:44)
+                    }
                     if wire.ready && wire.plainFallback {
                         Text("Plain SSH · no session recovery").font(.caption).foregroundStyle(.orange)
                     }
-                    if searching { FindBar(wire: wire, current: current) { searching = false }.id(sessionID) }
-                    let focused = current && phase == .active && wire.state.reservesKeyboard && !locations && !installingKey && !searching && !appearance && !editor && !inspector && !sessionPanel && wire.link == nil && wire.pendingPaste == nil && saving == nil
+                    if searching { FindBar(wire:wire,current:current,marks:$marks,jump:jump) { jump = nil; searching = false }.id(sessionID) }
+                    let focused = current && !sessions.choosingTargets && !sessions.findAll && !sessions.managing && !historyOpen && phase == .active && wire.state.reservesKeyboard && !showingActions && !locations && !installingKey && !searching && !appearance && !editor && !files && !forwarding && !inspector && !sessionPanel && wire.link == nil && wire.pendingPaste == nil && saving == nil
                     let acceptsKeys = focused && wire.ready
-                    Screen(wire: wire, native: systemKeys, focused: acceptsKeys,
-                           palette: palette, size: size, cursor: cursor, blink: blink).id(sessionID)
-                        .padding(.horizontal, 6).padding(.top, 6)
+                    GeometryReader { viewport in
+                        Screen(wire: wire, tab:tab, shortcuts:acceptsKeys ? shortcuts : [], native: systemKeys, focused: acceptsKeys,displayed:paneVisible && phase != .background,
+                               palette: palette, size: size, fitHeight:shortLandscape && !typeSize.isAccessibilitySize ? viewport.size.height : 0,
+                               cursor: cursor, blink: blink).id(sessionID)
+                            .frame(width:viewport.size.width,height:viewport.size.height)
+                    }
+                        .padding(.horizontal, 6).padding(.top, shortLandscape ? 2 : 6)
+                        .overlay(alignment:.trailing) {
+                            if searching && current && phase == .active {
+                                MatchRail(wire:wire,marks:marks,tint:palette.tint)
+                            }
+                        }
                         .overlay { BellEffect(pulse:wire.bellPulse, tint:palette.tint, current:current) }
                     if wire.state == .inactive && !wire.status.isEmpty { sessionFooter }
-                    if keyboard && !searching && wire.state.reservesKeyboard {
+                    if keyboard && !searching && wire.state.reservesKeyboard && (!split || current) {
                         let inputGeneration = wire.generation
-                        Keys(board: currentBoard, palette: palette, boardSelection: $boardID, applicationMode: {
+                        let inputGroup = sessions.broadcast?.id
+                        Keys(board: currentBoard, palette: palette, paneSize:paneSize, boardSelection: $boardID, applicationMode: {
                             wire.view?.getTerminal().applicationCursor == true
                         }, configure: { editor = true }, system: {
                             keyboard = false; systemKeys = true
                         }, send: { bytes in
-                            if acceptsKeys { wire.sendKeyboard(bytes,generation:inputGeneration) }
+                            // Held keys must never cross a broadcast confirmation or stop.
+                            guard acceptsKeys, sessions.broadcast?.id == inputGroup else { return }
+                            wire.sendKeyboard(bytes,generation:inputGeneration)
                         })
                         .disabled(!acceptsKeys)
                         // Drop held gestures and latched modifiers when the terminal loses focus.
-                        .id(currentBoard.id).id(acceptsKeys).id(inputGeneration)
+                        .id(currentBoard.id).id(acceptsKeys).id(inputGeneration).id(inputGroup)
                     }
                 }.background(palette.paper.ignoresSafeArea())
                 .foregroundStyle(palette.text)
                 .environment(\.colorScheme, palette.light ? .light : .dark)
                 .tint(palette.tint)
+                .sheet(isPresented:$showingActions,onDismiss:{
+                    defer { chosenAction = nil }
+                    guard current, active, let chosenAction else { return }
+                    actions.first { $0.id == chosenAction }?.perform()
+                }) {
+                    SessionPalette(actions:actions) { action in
+                        chosenAction = action.id
+                        showingActions = false
+                    }.preferredColorScheme(sheetStyle)
+                }
+                .sheet(isPresented:$historyOpen) {
+                    NavigationStack {
+                        CommandLog(wire:wire).toolbar { Button("Done") { historyOpen = false } }
+                    }.preferredColorScheme(sheetStyle)
+                }
                 .sheet(isPresented:$sessionPanel) {
-                    SessionPanel(wire:wire,endpoint:destination.target.title,title:$customTitle,follow:$followTitle)
+                    SessionPanel(themeID:palette.id,wire:wire,endpoint:destination.target.title,title:$customTitle,follow:$followTitle)
                         .preferredColorScheme(sheetStyle)
                 }
                 .sheet(item:$wire.pendingPaste) { paste in
@@ -248,8 +545,29 @@ struct Client: View {
                 } message: { url in Text(verbatim:url.absoluteString) }
                 .sheet(isPresented: $inspector) { details.preferredColorScheme(sheetStyle) }
             } else { form }
-        }.onAppear { setup() }
+        }.onAppear { sessions.attach(wire,to:tab); setup() }
+        .onChange(of:sessions.jump) {
+            guard let target = sessions.jump, target.tab == tab, current else { return }
+            sessions.jump = nil
+            guard active, wire.generation == target.generation else { return }
+            jump = target
+            searching = true
+        }
+        .userActivity("dev.getmoth.ssh.tmux",isActive:current && handoff && handoffFields != nil) { activity in
+            activity.title="Moth SSH"
+            activity.isEligibleForHandoff=true
+            activity.isEligibleForSearch=false
+            activity.isEligibleForPublicIndexing=false
+            activity.userInfo=handoffFields
+        }
         .onChange(of:current) { if !current { wire.clearReviews() } }
+        .onChange(of:wire.state) {
+            if wire.state != .ready { handoff=false; files=false; forwarding = false }
+            if wire.state != .ready, sessions.broadcast?.members[tab] != nil { sessions.broadcast = nil }
+        }
+        .onChange(of:searching || sessionPanel || historyOpen || files || forwarding || inspector || editor || showingActions || appearance || locations || installingKey || saving != nil || wire.pendingPaste != nil) { _, modal in
+            if current && modal { sessions.broadcast = nil }
+        }
         .onChange(of:phase) { _, value in
             if value == .background { wire.clearReviews() }
             if active { wire.lifecycle(value) }
@@ -283,6 +601,13 @@ struct Client: View {
                 input.replaceKey()
                 destination.identityID = item?.id
             }.preferredColorScheme(sheetStyle)
+        }
+        .sheet(isPresented:$files) {
+            FileBrowser(wire:wire,generation:wire.generation).preferredColorScheme(sheetStyle)
+        }
+        .sheet(isPresented:$forwarding) {
+            ForwardingPanel(wire:wire,generation:wire.generation,endpoint:wire.endpoint)
+                .preferredColorScheme(sheetStyle)
         }
         .sheet(isPresented: $cursorPreview) { NavigationStack { CursorEditor(palette:palette) }.preferredColorScheme(sheetStyle) }
         .sheet(isPresented:$fontPreview) { NavigationStack { TerminalFontPicker(palette:palette) }.preferredColorScheme(sheetStyle) }
@@ -350,6 +675,15 @@ struct Client: View {
                     if let session = wire.remoteSession {
                         LabeledContent("Session name", value:session).textSelection(.enabled)
                     }
+                    if handoffFields != nil {
+                        handoffSwitch
+                    } else {
+                        LabeledContent {
+                            handoffRequirement.multilineTextAlignment(.trailing)
+                        } label: {
+                            Label { Text(verbatim:"Handoff") } icon: { Image(systemName:"macbook.and.iphone") }
+                        }
+                    }
                     if destination.mode != .telnet { Text(destination.pin).font(.caption.monospaced()).textSelection(.enabled) }
                 }
                 if !destination.hops.isEmpty {
@@ -359,6 +693,11 @@ struct Client: View {
                             Text(hop.pin).font(.caption.monospaced()).textSelection(.enabled)
                         }
                     }
+                }
+                if wire.ready, let target = wire.sshTarget {
+                    NavigationLink {
+                        ServerMonitor(wire:wire,target:target.title,generation:wire.generation)
+                    } label: { Label("Get Server Status",systemImage:"gauge.with.dots.needle.50percent") }
                 }
                 if destination.mode != .telnet {
                 Section("Negotiated") {
@@ -380,136 +719,167 @@ struct Client: View {
         }
     }
 
-    var form: some View {
-        NavigationStack {
-            Form {
-                if tabs.record(tab) != nil && !problem.isEmpty {
-                    Section { Text(problem).foregroundStyle(.secondary) }
+    // Keep navigation in the pane. The system toolbar can move its leading
+    // items into a side rail outside the pane's clipped bounds.
+    private var connectionHeader: some View {
+        HStack(spacing:4) {
+            Button { backToServers(tab,false) } label: {
+                Image(systemName:"chevron.backward")
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Servers")
+            .keyboardShortcut(current && credential == nil ? .cancelAction : nil)
+            if let sidebar, !split { sidebarButton(sidebar) }
+            Text("Quick Connect").font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                .frame(maxWidth:.infinity,alignment:.leading)
+                .accessibilityAddTraits(.isHeader)
+            if current { tools }
+            Button(action:connect) {
+                Text("Connect").font(.subheadline.weight(.semibold))
+                    .lineLimit(1).padding(.horizontal,12).frame(minHeight:34)
+                    .background(palette.tint.opacity(valid ? 0.18 : 0.07),in:Capsule())
+                    .frame(minHeight:44).contentShape(Rectangle())
+            }.disabled(!valid)
+        }
+        .padding(.leading,shortLandscape ? 24 : 6)
+        .padding(.trailing,shortLandscape ? 26 : 16)
+        .padding(.vertical,split || shortLandscape ? 0 : 4)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    private var connectionFields: some View {
+        Form {
+            Section {
+                ProtocolPicker(destination:$destination) {
+                    if inheritedLogin { destination.detachInheritedLogin() }
+                    restoredDraft = false
+                    input.replaceKey()
+                    jumpSecrets = JumpSecrets()
+                    problem = ""
+                    hostID = nil
+                    tabs.forget(tab)
                 }
-                Section {
-                    ProtocolPicker(destination:$destination) {
-                        if inheritedLogin { destination.detachInheritedLogin() }
+                LiteralField(text:address(\.host),placeholder:"Host name or IP",label:"Host",hostEntry:true)
+                if destination.mode == .eternal {
+                    LabeledContent {
+                        TextField("Port",text:address(\.port)).multilineTextAlignment(.trailing).keyboardType(.numberPad)
+                    } label: { Text("SSH port") }
+                } else {
+                    LabeledContent("Port") {
+                        TextField("Port", text: address(\.port)).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                    }
+                }
+                if destination.mode != .telnet {
+                LiteralField(text: Binding(get: { destination.user }, set: { user in
+                    if !user.utf8.elementsEqual(destination.user.utf8) {
+                        destination.changeQuickTarget(\.user, to:user, inherited:inheritedLogin)
                         restoredDraft = false
-                        input.replaceKey()
-                        jumpSecrets = JumpSecrets()
-                        problem = ""
                         hostID = nil
+                        destination.label = ""
+                        input.replaceKey()
+                        problem = ""
                         tabs.forget(tab)
                     }
-                    LiteralField(text:address(\.host),placeholder:"Host name or IP",label:"Host",hostEntry:true)
-                    if destination.mode == .eternal {
-                        LabeledContent {
-                            TextField("Port",text:address(\.port)).multilineTextAlignment(.trailing).keyboardType(.numberPad)
-                        } label: { Text("SSH port") }
+                }))
+                Button {
+                    identities = true
+                } label: {
+                    Label(identityLabel, systemImage: "key")
+                }
+                if let id = destination.identityID, let identity = Vault.identity(id), identity.mode != .passphrase {
+                    LabeledContent("Key protection", value:identity.mode.title)
+                } else {
+                    SecureField(destination.identityID != nil ? "Key passphrase" : (input.key == nil ? "Password" : "Key passphrase, if needed"), text: $input.password)
+                        .focused($credential,equals:.target).submitLabel(.go)
+                }
+                if destination.identityID == nil {
+                    Button(input.key == nil ? "Use key file once…" : "Remove selected key") {
+                        if input.key == nil { choosing = true } else { input.replaceKey() }
+                    }
+                }
+                if destination.resumeCommand == nil, let cmd = destination.initialCommand, !cmd.isEmpty {
+                    LabeledContent("Initial command") { Text(cmd).font(.caption.monospaced()) }
+                    Button("Skip command") { destination.skipInitialCommand() }
+                }
+                }
+                Button {
+                    save()
+                } label: {
+                    if savedProfile != nil {
+                        Label("Edit server",systemImage:"pencil")
                     } else {
-                        LabeledContent("Port") {
-                            TextField("Port", text: address(\.port)).keyboardType(.numberPad).multilineTextAlignment(.trailing)
-                        }
-                    }
-                    if destination.mode != .telnet {
-                    LiteralField(text: Binding(get: { destination.user }, set: { user in
-                        if !user.utf8.elementsEqual(destination.user.utf8) {
-                            destination.changeQuickTarget(\.user, to:user, inherited:inheritedLogin)
-                            restoredDraft = false
-                            hostID = nil
-                            destination.label = ""
-                            input.replaceKey()
-                            problem = ""
-                            tabs.forget(tab)
-                        }
-                    }))
-                    Button {
-                        identities = true
-                    } label: {
-                        Label(identityLabel, systemImage: "key")
-                    }
-                    if let id = destination.identityID, let identity = Vault.identity(id), identity.mode != .passphrase {
-                        LabeledContent("Key protection", value:identity.mode.title)
-                    } else {
-                        SecureField(destination.identityID != nil ? "Key passphrase" : (input.key == nil ? "Password" : "Key passphrase, if needed"), text: $input.password)
-                            .focused($credential,equals:.target).submitLabel(.go)
-                    }
-                    if destination.identityID == nil {
-                        Button(input.key == nil ? "Use key file once…" : "Remove selected key") {
-                            if input.key == nil { choosing = true } else { input.replaceKey() }
-                        }
-                    }
-                    if destination.resumeCommand == nil, let cmd = destination.initialCommand, !cmd.isEmpty {
-                        LabeledContent("Initial command") { Text(cmd).font(.caption.monospaced()) }
-                        Button("Skip command") { destination.skipInitialCommand() }
-                    }
-                    }
-                    Button {
-                        save()
-                    } label: {
-                        if savedProfile != nil {
-                            Label("Edit server",systemImage:"pencil")
-                        } else {
-                            Label("Save Host",systemImage:"folder.badge.plus")
-                        }
-                    }
-                    .disabled(!valid || afterFixture != nil)
-                }
-                if destination.mode == .ssh {
-                Section {
-                    JumpPicker(hops:$destination.hops)
-                    ForEach(destination.hops) { hop in
-                        VStack(alignment:.leading) {
-                            Text(hop.title).font(.caption.monospaced()).foregroundStyle(.secondary)
-                            if let id = hop.identityID, let identity = Vault.identity(id), identity.mode != .passphrase {
-                                LabeledContent(identity.name,value:identity.mode.title)
-                            } else {
-                                SecureField(hop.identityID == nil ? "Jump password" : "Jump key passphrase",
-                                    text:Binding(get:{ jumpSecrets[hop] },set:{ jumpSecrets[hop] = $0 }))
-                                    .focused($credential,equals:.hop(hop.id)).submitLabel(.go)
-                            }
-                        }
-                    }
-                    if !destination.hops.isEmpty && destination.target.valid && !valid {
-                        Text("Check jump addresses, usernames and ports. Each server must be distinct.").foregroundStyle(.orange)
+                        Label("Save Host",systemImage:"folder.badge.plus")
                     }
                 }
-                }
-                SessionSettings(destination:$destination)
-                if destination.mode != .telnet {
-                Section {
-                    Picker("SSH security", selection: loginSetting(\.policy)) {
-                        Text("Automatic").tag(0)
-                        Text("Require PQ exchange").tag(1)
-                        Text("Require PQ authentication").tag(2)
-                    }
-                    TextField("SHA256:…", text: loginSetting(\.pin), axis: .vertical)
-                        .font(.footnote.monospaced())
-                } header: { Text("Host fingerprint") } footer: {
-                    Text("Check this fingerprint against a trusted source. Leave it empty to inspect the server before signing in.")
-                }
-                }
-                if tabs.record(tab) == nil && !problem.isEmpty { Text(problem).foregroundStyle(.orange).textSelection(.enabled) }
-                Button("Connect") { connect() }
-                    .disabled(!valid)
+                .disabled(!valid || afterFixture != nil)
             }
-                .contentMargins(.top,12,for:.scrollContent)
-                .navigationTitle("Quick Connect")
-                .navigationBarTitleDisplayMode(typeSize.isAccessibilitySize ? .large : .inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Servers",systemImage:"chevron.backward") { backToServers(tab,false) }
-                            .labelStyle(.iconOnly)
-                    }
-                    ToolbarItem(placement:.topBarTrailing) { tools }
-                    if #available(iOS 26.0, *) {
-                        ToolbarSpacer(.fixed,placement:.topBarTrailing)
-                    }
-                    ToolbarItem(placement:.topBarTrailing) {
-                        Button("Connect",action:connect)
-                            .fontWeight(.semibold)
-                            .disabled(!valid)
+            if destination.mode == .ssh {
+            Section {
+                JumpPicker(hops:$destination.hops)
+                ForEach(destination.hops) { hop in
+                    VStack(alignment:.leading) {
+                        Text(hop.title).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        if let id = hop.identityID, let identity = Vault.identity(id), identity.mode != .passphrase {
+                            LabeledContent(identity.name,value:identity.mode.title)
+                        } else {
+                            SecureField(hop.identityID == nil ? "Jump password" : "Jump key passphrase",
+                                text:Binding(get:{ jumpSecrets[hop] },set:{ jumpSecrets[hop] = $0 }))
+                                .focused($credential,equals:.hop(hop.id)).submitLabel(.go)
+                        }
                     }
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .onSubmit { connect() }
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if !destination.hops.isEmpty && destination.target.valid && !valid {
+                    Text("Check jump addresses, usernames and ports. Each server must be distinct.").foregroundStyle(.orange)
+                }
+            }
+            }
+            SessionSettings(destination:$destination)
+            if destination.mode != .telnet {
+            Section {
+                Picker("SSH security", selection: loginSetting(\.policy)) {
+                    Text("Automatic").tag(0)
+                    Text("Require PQ exchange").tag(1)
+                    Text("Require PQ authentication").tag(2)
+                }
+                TextField("SHA256:…", text: loginSetting(\.pin), axis: .vertical)
+                    .font(.footnote.monospaced())
+            } header: { Text("Host fingerprint") } footer: {
+                Text("Check this fingerprint against a trusted source. Leave it empty to inspect the server before signing in.")
+            }
+            }
+            if tabs.record(tab) == nil && !problem.isEmpty { Text(problem).foregroundStyle(.orange).textSelection(.enabled) }
+            Button("Connect") { connect() }
+                .disabled(!valid)
         }
+        .scrollContentBackground(.hidden)
+        .contentMargins(.top,12,for:.scrollContent)
+        .contentMargins(.horizontal,12,for:.scrollContent)
+        .padding(.horizontal,4)
+        .listSectionSpacing(18)
+        #if os(iOS)
+        .scrollDismissesKeyboard(.interactively)
+        #endif
+        .onSubmit { connect() }
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
+    }
+
+    var form: some View {
+        NavigationStack {
+            VStack(spacing:0) {
+                connectionHeader
+                Divider()
+                if tabs.record(tab) != nil && !problem.isEmpty {
+                    Text(problem).font(.subheadline).foregroundStyle(.secondary)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                        .padding(.horizontal,20).padding(.top,12)
+                }
+                connectionFields
+            }
+            .background(palette.paper)
+            .toolbar(.hidden,for:.navigationBar)
+        }
+        .environment(\.colorScheme,sheetStyle)
+        .tint(palette.tint)
         .disabled(fileJob != nil)
         .overlay {
             if fileJob != nil {
@@ -629,8 +999,10 @@ struct Client: View {
         if let pin = args["MOTH_LOCAL_PIN"], let user = args["MOTH_LOCAL_USER"] {
             destination = Destination(host: "127.0.0.1", user: user, port: args["MOTH_LOCAL_PORT"] ?? "22", pin: pin, label: args["MOTH_LOCAL_NAME"] ?? "")
             local = Destination(host: "127.0.0.1", user: user, pin: args["MOTH_NORMAL_PIN"] ?? pin, label: destination.label)
-            if tabs.items.first?.id != tab, let local { destination = local }
-            if tabs.items.first?.id == tab, let fixture = args["MOTH_TEST_ID"], UUID(uuidString: fixture) != nil {
+            let primary=tabs.items.first?.id == tab
+            let secondary = !primary && tabs.items.count==2 && args["MOTH_TEST_PANES"] != nil
+            if !primary && !secondary, let local { destination = local }
+            if primary || secondary, let fixture = args[secondary ? "MOTH_TEST_PANES" : "MOTH_TEST_ID"], UUID(uuidString: fixture) != nil {
                 let path = FileManager.default.temporaryDirectory.appendingPathComponent(fixture)
                 if let data = try? Data(contentsOf: path) {
                     try? FileManager.default.removeItem(at: path)
@@ -681,14 +1053,77 @@ struct Client: View {
                         if moshFixture { destination.mode = .mosh }
                         connect()
                         if moshFixture && active { wire.checkMoshFixture(cycles:cycles) }
+                        if let port=UInt16(args["MOTH_TEST_FORWARD"] ?? ""),!moshFixture {
+                            Task {
+                                do { try await wire.checkSessionTools(port:port,marker:path.appendingPathExtension("port")) }
+                                catch { problem=String(localized:"Fixture import failed.") }
+                            }
+                        } else if primary,args["MOTH_TEST_PANES"] != nil {
+                            Task { await checkPaneRouting() }
+                        }
                     }
                 }
             }
         }
         #endif
     }
+    #if targetEnvironment(simulator) && DEBUG
+    @MainActor private func checkPaneRouting() async {
+        guard tabs.items.count==1 else {return}
+        for _ in 0..<200 where !wire.readyForInput { try? await Task.sleep(for:.milliseconds(50)) }
+        guard wire.readyForInput else {return}
+        let initial=wire.generation
+        tabs.toggleSplit(stacked:ProcessInfo.processInfo.environment["MOTH_TEST_STACKED"]=="1")
+        guard let pair=tabs.pair else {return}
+        for _ in 0..<200 where sessions.wire(pair.right)?.readyForInput != true {
+            try? await Task.sleep(for:.milliseconds(50))
+        }
+        guard let other=sessions.wire(pair.right) else {return}
+        let ids:Set<UUID>=[pair.left,pair.right]
+        let members=sessions.live(ids)
+        guard members[pair.left]==initial,members.count==2 else {return}
+        func send(_ line:String)->Bool {
+            guard members==sessions.live(ids),
+                  let group=BroadcastGroup(source:tabs.selected,selected:ids,live:members) else {return false}
+            sessions.broadcast=group
+            return sessions.route(Array((line+"\r").utf8)[...],from:tabs.selected) && sessions.broadcast==group
+        }
+        try? await Task.sleep(for:.milliseconds(600))
+        guard send("both") else {return}
+        try? await Task.sleep(for:.milliseconds(400))
+        tabs.resize(pair,share:0.61)
+        try? await Task.sleep(for:.milliseconds(700))
+        guard send("resized") else {return}
+        try? await Task.sleep(for:.milliseconds(400))
+        tabs.place(pair.left,replacing:pair.right)
+        tabs.moveTab(pair.left,to:pair.right)
+        try? await Task.sleep(for:.milliseconds(700))
+        guard sessions.broadcast==nil,send("swapped") else {return}
+        sessions.broadcast=nil
+        try? await Task.sleep(for:.milliseconds(400))
+        tabs.showAsTab(pair.left)
+        try? await Task.sleep(for:.milliseconds(700))
+        guard members==sessions.live(ids),wire.visible,!other.visible,
+              !sessions.route(Array("solo\r".utf8)[...],from:pair.left) else {return}
+        wire.write(Array("solo\r".utf8))
+        other.write(Array("second\r".utf8))
+    }
+    #endif
     private var sessionFooter: some View {
-        let message = Text(verbatim:wire.status)
+        let message = VStack(alignment:.leading,spacing:4) {
+            Text(verbatim:wire.status)
+            ForEach(wire.checks, id:\.self) { check in
+                switch check {
+                case .address: Label("Host name or IP",systemImage:"network")
+                case .port: Label("Port",systemImage:"number")
+                case .login: Label("Username",systemImage:"person")
+                    Label("User authentication",systemImage:"key")
+                case .key: Label("Check the key format and passphrase.",systemImage:"key")
+                case .policy: Label("SSH security",systemImage:"lock.shield")
+                case .fingerprint: Label("Verify host key",systemImage:"exclamationmark.shield")
+                }
+            }
+        }
             .font(.footnote).foregroundStyle(.secondary)
             .frame(maxWidth:.infinity,alignment:.leading)
             .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
@@ -810,6 +1245,77 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
     @Published var directory = ""
     @Published var link:URL?
     @Published var shellRevision = 0
+    @Published var commandAlert = false
+    @Published var commandStarted:Date? {
+        didSet {
+            // Shell boundaries supersede any standalone progress report.
+            terminalPercent = nil
+            progressStarted = nil
+        }
+    }
+    @Published private var progressStarted:Date?
+    private var terminalPercent:Int?
+    var trackingStart:Date? { commandStarted ?? progressStarted }
+
+    func reportProgress(_ value:UInt8?) {
+        terminalPercent = value.map(Int.init)
+        guard commandStarted == nil else { return }
+        if value != nil {
+            if progressStarted == nil { progressStarted = Date() }
+        } else if progressStarted != nil {
+            // Removal and timeout are indistinguishable without an exit marker.
+            progressStarted = nil
+            endClock()
+        }
+    }
+    private var commandPercent:Int? { terminalPercent ?? progress.percent }
+    #if canImport(ActivityKit)
+    @Published private(set) var clock:Activity<CommandClock>?
+    private var nextClockUpdate:TimeInterval = 0
+    private var lastPercent:Int?
+    func startClock(themeID:String, label:String = "") -> Bool {
+        guard ready,let commandStarted = trackingStart,clock == nil,ActivityAuthorizationInfo().areActivitiesEnabled else {return false}
+        let clean = SessionText.clean(label,limit:48)
+        let title = clean.isEmpty ? nil : clean
+        clock=try? Activity.request(attributes:CommandClock(started:commandStarted,themeID:themeID,title:title),
+            content:ActivityContent(state:.init(percent:commandPercent),staleDate:Date().addingTimeInterval(3600)))
+        lastPercent=commandPercent
+        nextClockUpdate=0
+        return clock != nil
+    }
+    private func refreshClock(force:Bool = false) {
+        guard let activity=clock else { return }
+        let now=ProcessInfo.processInfo.systemUptime
+        guard force || now >= nextClockUpdate else { return }
+        if activity.activityState == .dismissed || activity.activityState == .ended {
+            endClock()
+            return
+        }
+        let value=commandPercent
+        guard force || value != lastPercent || (!backgrounded && activity.activityState == .stale) else {
+            nextClockUpdate=now+1
+            return
+        }
+        nextClockUpdate=now+5
+        lastPercent=value
+        // Let the system hide an outdated percentage even if polling is suspended.
+        let freshness:TimeInterval = backgrounded && value != nil ? 90 : 3600
+        let content=ActivityContent<CommandClock.ContentState>(state:.init(percent:value),staleDate:Date().addingTimeInterval(freshness))
+        Task { await activity.update(content) }
+    }
+    func endClock(finished:Bool=false,exit:Int?=nil) {
+        guard let activity=clock else {return}
+        clock=nil
+        let finish = backgrounded ? finishOutput : nil
+        Task { @MainActor in
+            defer { finish?() }
+            await activity.end(ActivityContent(state:.init(ended:finished ? Date() : nil,exit:exit),staleDate:nil),
+                dismissalPolicy:finished ? .after(Date().addingTimeInterval(30)) : .immediate)
+        }
+    }
+    #else
+    func endClock(finished:Bool=false,exit:Int?=nil) {}
+    #endif
     var messages = RemoteNotices()
     var progress = ProgramStatus()
     var lastNotice = -Double.infinity
@@ -826,9 +1332,15 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
     @Published var rejectedInputSize: Int?
     @Published private(set) var ended: SessionEnd?
     @Published private(set) var offered: HostKeyOffer?
+    @Published private(set) var checks: [ConnectionCheck] = []
     @Published var status = ""
     @Published private(set) var state = SessionState.inactive
     var ready: Bool { state == .ready }
+    var readyForInput: Bool {
+        // The input channel can close while the terminal drains final output.
+        guard ready, !backgrounded, let connection else { return false }
+        return !moth_input_closed(connection)
+    }
     @Published var details = ""
     @Published var exchanges = 0
     @Published var method = ""
@@ -866,9 +1378,9 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
     private var sshKeepalive = false
     private var finishOutput: (() -> Void)?
 
-    // Let pending SSH writes and their terminal output drain across a short
-    // app switch. Never renew the task or close the socket on expiration.
-    @MainActor private func drainSSH() {
+    // A single finite allowance per background transition. iOS can end it
+    // earlier. Never renew it or close the connection on expiration.
+    @MainActor private func drainOutput(tracking:Bool) {
         finishOutput?()
         var identifier = UIBackgroundTaskIdentifier.invalid
         let finish: @MainActor @Sendable () -> Void = {
@@ -877,9 +1389,9 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
             identifier = .invalid
             UIApplication.shared.endBackgroundTask(task)
         }
-        identifier = UIApplication.shared.beginBackgroundTask(withName:"SSH terminal output", expirationHandler:finish)
+        identifier = UIApplication.shared.beginBackgroundTask(withName:"Terminal output", expirationHandler:finish)
         finishOutput = finish
-        DispatchQueue.main.asyncAfter(deadline:.now()+20, execute:finish)
+        DispatchQueue.main.asyncAfter(deadline:.now() + (tracking ? 90 : 20), execute:finish)
     }
     private var pathMonitor: NWPathMonitor?
     private var lastPath: NWPath?
@@ -895,7 +1407,7 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
             var round = 1
             var waited = false
             for _ in 0..<(900 * cycles + 300) {
-                try await Task.sleep(for: .milliseconds(100))
+                do { try await Task.sleep(for:.milliseconds(100)) } catch { return }
                 guard let self, self.generation == expected else { return }
                 if self.state == .waitingForNetwork { waited = true }
                 guard self.ready, !self.backgrounded, self.method == "Mosh",
@@ -938,17 +1450,28 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
         if phase == .background {
             guard !backgrounded else { return }
             backgrounded = true
+            #if canImport(ActivityKit)
+            refreshClock(force:true)
+            #endif
             view?.cancelPendingInput()
             clipboardOffer = RemoteClipboard()
-            if let connection, ready, sshKeepalive {
-                drainSSH()
-                _ = moth_resume(connection)
+            #if canImport(ActivityKit)
+            let tracking = clock != nil
+            #else
+            let tracking = false
+            #endif
+            if ready && (sshKeepalive || tracking) {
+                drainOutput(tracking:tracking)
             }
+            if let connection, ready, sshKeepalive { _ = moth_resume(connection) }
             retryTask?.cancel()
         } else if phase == .active && backgrounded {
             finishOutput?()
             finishOutput = nil
             backgrounded = false
+            #if canImport(ActivityKit)
+            refreshClock(force:true)
+            #endif
             retryPolicy.foreground()
             if let connection, ready || method == "Mosh" { _ = moth_resume(connection) }
             else if retryable, retryPolicy.automaticDelay(hasRemoteSession:remoteSession != nil,
@@ -1024,6 +1547,7 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
     }
 
     private func open(_ d:Destination,_ route:[Login],attaching:Bool) {
+        checks = []
         state = .connecting
         // Only load managed keys for verified hops. Keep IDs, never the
         // unlocked key data, in the reconnect route.
@@ -1086,7 +1610,58 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
         retryPolicy = SSHRetryPolicy()
         closeTransport()
     }
+    struct Forward:Identifiable {
+        let id = UUID()
+        let remote:UInt16
+        var local:UInt16 = 0
+    }
+    private var handles = [UUID:OpaquePointer]()
+    @Published private(set) var forwards = [Forward]()
+    @Published var forwardFailed = false
+
+    struct Traffic {
+        let clients:UInt16
+        let sent,received:UInt64
+    }
+    @MainActor func traffic(_ id:UUID)->Traffic? {
+        guard let handle=handles[id] else { return nil }
+        var sent:UInt64=0,received:UInt64=0
+        let clients=moth_forward_stats(handle,&sent,&received)
+        return Traffic(clients:clients,sent:sent,received:received)
+    }
+
+    func forward(_ port:UInt16,local:UInt16=0,expected:UUID) {
+        guard expected == generation, readyForInput, sshTarget != nil, SessionText.canConfirm(endpoint),
+              let connection, port > 0, forwards.count < 4,
+              !forwards.contains(where:{ $0.remote == port }),
+              let handle = moth_forward_bind(connection,port,local) else { forwardFailed = true; return }
+        let item = Forward(remote:port)
+        handles[item.id] = handle
+        forwards.append(item)
+    }
+
+    func stopForward(_ id:UUID) {
+        guard let handle = handles.removeValue(forKey:id) else { return }
+        moth_forward_stop(handle)
+        forwards.removeAll { $0.id == id }
+    }
+
+    private func updateForwards() {
+        for item in forwards {
+            guard let handle = handles[item.id] else { continue }
+            let local = moth_forward_port(handle)
+            if local < 0 {
+                stopForward(item.id)
+                forwardFailed = true
+            } else if local > 0, item.local == 0, let index = forwards.firstIndex(where:{ $0.id == item.id }) {
+                forwards[index].local = UInt16(local)
+            }
+        }
+    }
+
     private func closeTransport() {
+        for item in forwards { stopForward(item.id) }
+        forwardFailed = false
         view?.cancelPendingInput()
         clipboardOffer = RemoteClipboard()
         messages = RemoteNotices()
@@ -1097,6 +1672,10 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
         clearReviews()
         rejectedInputSize = nil
         LocationLog.shared.disconnected(generation)
+        commandAlert = false
+        commandStarted = nil
+        terminalPercent = nil
+        endClock()
         generation = UUID()
         if installation == .working { installation = .failed }
         finishOutput?()
@@ -1108,9 +1687,11 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
         state = .inactive
     }
     deinit {
+        endClock()
         pathMonitor?.cancel()
         let id = generation
         DispatchQueue.main.async { LocationLog.shared.disconnected(id) }
+        for handle in handles.values { moth_forward_stop(handle) }
         openingTask?.cancel(); timer?.invalidate(); moth_close(connection)
     }
 
@@ -1123,6 +1704,7 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
     }
 
     func poll() {
+        if !handles.isEmpty { updateForwards() }
         guard let view else { return }
         defer {
             // Aggregate the parser callbacks for each poll without losing badge counts.
@@ -1138,6 +1720,9 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
                 }
             }
         }
+        #if canImport(ActivityKit)
+        refreshClock()
+        #endif
         flushResize()
         for _ in 0..<4 {
             guard let connection else { return }
@@ -1209,6 +1794,7 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
             case -8: ended = .shellExit; status = String(localized:"Session ended.")
             default: status = String(localized:"Disconnected.")
             }
+            checks = ConnectionCheck.checks(for:event)
             if (event < 0 && event != -8) || event == 3 { status = endpoint + "\n" + status }
             if recovery != nil && retryPolicy.canOfferRetry(event:event,ready:ready) {
                 lost()
@@ -1218,6 +1804,75 @@ final class Wire: NSObject, ObservableObject, TerminalViewDelegate {
             return
         }
     }
+    enum Operation:UInt8 { case list,download,upload,details,createDirectory }
+    @MainActor func file(_ operation:Operation,path:String,input:Data=Data(),expected:UUID,progress:((Int,Int)->Void)?=nil) async throws -> Data {
+        try Task.checkCancellation()
+        let name=Array(path.utf8)
+        guard generation==expected,readyForInput,sshTarget != nil,SessionText.canConfirm(endpoint),
+              let handle=connection,input.count<=RemoteEntry.limit,
+              let job=input.withUnsafeBytes({ bytes in
+                  moth_sftp_start(handle,operation.rawValue,name,name.count,bytes.bindMemory(to:UInt8.self).baseAddress,input.count)
+              }) else { throw URLError(.cannotConnectToHost) }
+        defer {moth_sftp_free(job)}
+        let capacity:Int
+        switch operation {
+        case .upload,.createDirectory: capacity=1
+        case .list: capacity=4096*257
+        case .details: capacity=4096*269
+        case .download: capacity=RemoteEntry.limit
+        }
+        var last=(-1,-1)
+        var data=Data(count:capacity)
+        let deadline=ContinuousClock.now.advanced(by:.seconds(105))
+        while generation==expected,readyForInput,ContinuousClock.now<deadline {
+            try Task.checkCancellation()
+            let count=data.withUnsafeMutableBytes { bytes in
+                moth_sftp_poll(job,bytes.bindMemory(to:UInt8.self).baseAddress,capacity)
+            }
+            if count == -1 {
+                if let progress {
+                    var total=0
+                    let bytes=moth_sftp_progress(job,&total)
+                    if last != (bytes,total) {
+                        last=(bytes,total)
+                        progress(bytes,total)
+                    }
+                }
+                try await Task.sleep(for:.milliseconds(50))
+                continue
+            }
+            guard count>=0 else { throw URLError(.badServerResponse) }
+            data.count=Int(count)
+            return data
+        }
+        throw URLError(.networkConnectionLost)
+    }
+
+    // The result handle is independent of the connection. Never borrow
+    // the native session pointer across a suspension point.
+    @MainActor func execute(_ text:String) async throws -> RemoteCommandResult {
+        try Task.checkCancellation()
+        let epoch = generation
+        let bytes = Array(text.utf8)
+        guard CommandApproval.valid(text), readyForInput, SessionText.canConfirm(endpoint), let handle = connection,
+              let job = moth_command_start(handle,bytes,bytes.count) else { throw URLError(.cannotConnectToHost) }
+        defer { moth_command_free(job) }
+        var buffer = [UInt8](repeating:0,count:65536)
+        let until = ContinuousClock.now.advanced(by:.seconds(25))
+        while generation == epoch, readyForInput, ContinuousClock.now < until {
+            try Task.checkCancellation()
+            var out = 0, err = 0, status:UInt32 = 0
+            switch moth_command_poll(job,&buffer,&out,&err,&status) {
+            case 0: try await Task.sleep(for:.milliseconds(40))
+            case 1:
+                return RemoteCommandResult(stdout:String(decoding:buffer.prefix(out),as:UTF8.self),
+                    stderr:String(decoding:buffer[out..<(out + err)],as:UTF8.self),exitStatus:status)
+            default: throw URLError(.badServerResponse)
+            }
+        }
+        throw URLError(generation == epoch && readyForInput ? .timedOut : .networkConnectionLost)
+    }
+
     func write(_ bytes: [UInt8]) {
         guard ready, let connection else { return }
         if !moth_write(connection, bytes, bytes.count, 0, 0) {
@@ -1325,7 +1980,33 @@ private final class RemoteTerminalView: TerminalView {
 
     // SwiftTerm may request focus from a tap even when a search field owns input.
     weak var session:Wire?
-    override func paste(_ sender:Any?) { session?.requestPaste(from:self) }
+    weak var directory:SessionDirectory?
+    var shortcuts:[SessionShortcut] = []
+    override var keyCommands: [UIKeyCommand]? {
+        let inherited = super.keyCommands ?? []
+        guard acceptsFocus else { return inherited }
+        return inherited + shortcuts.map {
+            let command = UIKeyCommand(input:$0.input,modifierFlags:$0.flags,action:#selector(runShortcut(_:)))
+            command.discoverabilityTitle = $0.title
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+    }
+    override func canPerformAction(_ action:Selector, withSender sender:Any?) -> Bool {
+        if action == #selector(runShortcut(_:)) { return acceptsFocus && isFirstResponder }
+        return super.canPerformAction(action,withSender:sender)
+    }
+    @objc private func runShortcut(_ key:UIKeyCommand) {
+        guard acceptsFocus, isFirstResponder, window?.isKeyWindow == true, session?.view === self else { return }
+        shortcuts.first { $0.input == key.input && $0.flags == key.modifierFlags }?.perform()
+    }
+    override func paste(_ sender:Any?) {
+        // A paste belongs to the focused terminal. Its bracketed-paste
+        // settings and multiline confirmation do not cover other sessions.
+        guard acceptsFocus else { return }
+        directory?.broadcast = nil
+        session?.requestPaste(from:self)
+    }
     override func selectionChanged(source:SwiftTerm.Terminal) {
         super.selectionChanged(source:source)
         DispatchQueue.main.async { [weak self] in
@@ -1340,15 +2021,33 @@ private final class RemoteTerminalView: TerminalView {
     override func isProcessTrusted(source: SwiftTerm.Terminal) -> Bool { false }
 }
 
+struct SessionShortcut {
+    let input:String
+    let title:String
+    let flags:UIKeyModifierFlags
+    let perform:() -> Void
+    init(_ input:String,_ title:String,_ flags:UIKeyModifierFlags = .command,_ perform:@escaping () -> Void) {
+        self.input = input
+        self.title = title
+        self.flags = flags
+        self.perform = perform
+    }
+}
+
 struct Screen: UIViewRepresentable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let wire: Wire
+    let tab:UUID
+    @EnvironmentObject var sessions:SessionDirectory
+    let shortcuts:[SessionShortcut]
     @AppStorage(ScrollbackLimit.key) private var scrollback = ScrollbackLimit.standard
     let native: Bool
     let focused: Bool
+    let displayed:Bool
     let palette: Palette
     @AppStorage("terminal.family") var family = TerminalFamily.wumpus
     let size: Int
+    let fitHeight: CGFloat
     let cursor: Cursor
     @AppStorage("cursor.paint") var paintData = Data()
     let blink: Bool
@@ -1357,6 +2056,7 @@ struct Screen: UIViewRepresentable {
         var palette = ""
         var family: TerminalFamily?
         var size = 0
+        var rowHeights = [Int:CGFloat]()
         var cursor: Cursor?
         var paint: Data?
         var blink = false
@@ -1373,10 +2073,25 @@ struct Screen: UIViewRepresentable {
         terminal.accessibilityLabel = NSLocalizedString("Terminal", comment:"")
         terminal.accessibilityTraits = .staticText
         terminal.session = wire
+        terminal.directory = sessions
         terminal.terminalDelegate = wire
         terminal.resolveTextLink = SessionText.tappedLink
+        #if os(iOS)
         terminal.inputAccessoryView = nil
         terminal.inputView = UIView(frame: .zero)
+        #endif
+        #if DEBUG && os(iOS)
+        terminal.useMetalRenderer = ProcessInfo.processInfo.arguments.contains("-MetalTerminal")
+        #endif
+        let id = tab
+        // A key repeat can arrive after a pane or window loses focus.
+        // Consume it before broadcast or direct delivery. Terminal replies
+        // go straight to the delegate and remain available in hidden tabs.
+        terminal.routeLocalInput = { [weak terminal, weak sessions] data in
+            guard let terminal, terminal.acceptsFocus, terminal.window?.isKeyWindow == true,
+                  terminal.session?.view === terminal, let sessions else { return true }
+            return sessions.route(data,from:id)
+        }
         wire.view = terminal
         wire.installMessages(terminal)
         updateUIView(terminal, context: context)
@@ -1384,6 +2099,7 @@ struct Screen: UIViewRepresentable {
     }
     func updateUIView(_ view: TerminalView, context: Context) {
         guard wire.view === view else { return }
+        view.displaySuspended = !displayed
         wire.visible = focused
         let cache = context.coordinator
         if cache.view !== view {
@@ -1405,6 +2121,16 @@ struct Screen: UIViewRepresentable {
         } else if terminal.growsHistory || terminal.options.scrollback != limit {
             terminal.growsHistory = false
             terminal.changeHistorySize(limit == 0 ? nil : limit)
+        }
+        if cache.family != family { cache.rowHeights.removeAll() }
+        let size = WorkspaceLayout.terminalSize(self.size,height:fitHeight) { points in
+            if let cached = cache.rowHeights[points] { return cached }
+            TerminalFonts.register(family)
+            let font = family.names.first.flatMap { UIFont(name:$0,size:CGFloat(points)) }
+                ?? UIFont.monospacedSystemFont(ofSize:CGFloat(points),weight:.regular)
+            let height = ceil(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
+            cache.rowHeights[points] = height
+            return height
         }
         if cache.size != size || cache.family != family {
             TerminalFonts.apply(to: view, size: CGFloat(size),family:family)
@@ -1429,6 +2155,7 @@ struct Screen: UIViewRepresentable {
             cache.cursor = cursor
             cache.blink = blink
         }
+        (view as? RemoteTerminalView)?.shortcuts = shortcuts
         (view as? RemoteTerminalView)?.acceptsFocus = focused
         if view.allowMouseReporting != focused { view.allowMouseReporting = focused }
         if cache.focused != focused {
@@ -1452,11 +2179,14 @@ struct Screen: UIViewRepresentable {
     }
     static func dismantleUIView(_ view:TerminalView, coordinator:Cache) {
         coordinator.focused = false
+        view.routeLocalInput = nil
+        (view as? RemoteTerminalView)?.shortcuts = []
         (view as? RemoteTerminalView)?.acceptsFocus = false
         view.allowMouseReporting = false
         if let wire = (view as? RemoteTerminalView)?.session, wire.view === view {
             wire.visible = false
         }
+        (view as? RemoteTerminalView)?.directory = nil
         (view as? RemoteTerminalView)?.session = nil
         view.terminalDelegate = nil
         if view.isFirstResponder { _ = view.resignFirstResponder() }
@@ -1545,7 +2275,9 @@ struct LiteralField: UIViewRepresentable {
         let field = UITextField()
         if hostEntry {
             field.keyboardType = .asciiCapable
+            #if os(iOS)
             field.inputAccessoryView = addressRow(for:field)
+            #endif
         }
         field.autocorrectionType = .no
         field.autocapitalizationType = .none
@@ -1715,15 +2447,18 @@ private final class LocationLog: NSObject, ObservableObject, CLLocationManagerDe
             manager = service
             service.desiredAccuracy = kCLLocationAccuracyKilometer
             service.distanceFilter = 1000
+            #if os(iOS)
             service.showsBackgroundLocationIndicator = true
             service.allowsBackgroundLocationUpdates = true
+            #endif
             service.delegate = self
         }
         guard let manager else { return }
         let status = manager.authorizationStatus
         denied = enabled && (status == .denied || status == .restricted)
+        let authorized = status == .authorizedAlways || status == .authorizedWhenInUse
         let shouldRun = LocationSamples.shouldRun(enabled:enabled, connected:!active.isEmpty,
-            authorized:status == .authorizedAlways || status == .authorizedWhenInUse,
+            authorized:authorized,
             foreground:UIApplication.shared.applicationState == .active, running:running)
         guard shouldRun else {
             if running { manager.stopUpdatingLocation() }

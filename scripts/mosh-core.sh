@@ -2,7 +2,9 @@
 # Build the upstream client core in a dedicated, disposable directory on Apple Silicon.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-cd "${MOTH_MOSH_DIR:?Set MOTH_MOSH_DIR to a dedicated scratch directory}"
+cd -P "${MOTH_MOSH_DIR:?Set MOTH_MOSH_DIR to a dedicated scratch directory}"
+# Pass the same normalized path to CMake, Clang and the prefix maps.
+export MOTH_MOSH_DIR="$PWD"
 command -v cmake >/dev/null || { echo "CMake is required to build Protobuf Lite" >&2; exit 1; }
 fetch() {
     if [[ ! -f "$1" ]]; then curl -fLsS "$2" -o "$1"; fi
@@ -54,6 +56,8 @@ native_count=${#files[@]}
 files+=(protobufs/*.pb.cc)
 case "$1" in
     aarch64-apple-darwin) sdk=macosx; triple=arm64-apple-macos13 ;;
+    aarch64-apple-visionos) sdk=xros; triple=arm64-apple-xros26.0 ;;
+    aarch64-apple-visionos-sim) sdk=xrsimulator; triple=arm64-apple-xros26.0-simulator ;;
     aarch64-apple-ios) sdk=iphoneos; triple=arm64-apple-ios17.0 ;;
     aarch64-apple-ios-sim) sdk=iphonesimulator; triple=arm64-apple-ios17.0-simulator ;;
     *) exit 2 ;;
@@ -61,7 +65,9 @@ esac
 out="$MOTH_MOSH_DIR/$1"
 mkdir -p "$out"
 platform=(-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
-if [[ "$sdk" != macosx ]]; then
+if [[ "$sdk" == xr* ]]; then
+    platform=(-DCMAKE_SYSTEM_NAME=visionOS -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0)
+elif [[ "$sdk" != macosx ]]; then
     platform=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0)
 fi
 # Let CMake quote the mapping as one compiler argument, including spaces.

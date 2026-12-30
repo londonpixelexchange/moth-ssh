@@ -108,14 +108,41 @@ struct KeyMacro: Codable, Equatable, Identifiable {
     var name = ""
     var text = ""
     var enter = false
+    // Opt in explicitly. Existing macros containing template syntax remain literal.
+    var prompts: Bool?
+    private static let variable = try! NSRegularExpression(pattern:#"\{\{([A-Za-z_][A-Za-z_0-9]{0,31})\}\}"#)
+    private var fields:[NSTextCheckingResult] {
+        guard prompts == true, text.utf8.count <= 2048 else { return [] }
+        return Self.variable.matches(in:text,range:NSRange(text.startIndex...,in:text))
+    }
+    var variables:[String] {
+        var seen = Set<String>()
+        return fields.map { (text as NSString).substring(with:$0.range(at:1)) }.filter { seen.insert($0).inserted }
+    }
+    func filling(_ values:[String:String]) -> KeyMacro? {
+        guard valid else { return nil }
+        let result = NSMutableString(string:text)
+        for field in fields.reversed() {
+            let name = (text as NSString).substring(with:field.range(at:1))
+            guard let value = values[name], !value.isEmpty, value.utf8.count <= 2048,
+                  !value.unicodeScalars.contains(where:{ $0.properties.isBidiControl }) else { return nil }
+            result.replaceCharacters(in:field.range,with:value)
+            guard result.length <= 8192 else { return nil }
+        }
+        var copy = self
+        copy.text = result as String
+        copy.prompts = nil
+        return copy.valid ? copy : nil
+    }
     var valid: Bool {
         let forbidden = CharacterSet.controlCharacters.union(.newlines)
         return !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && name.count <= 16 &&
             !name.unicodeScalars.contains(where:forbidden.contains) &&
             !text.isEmpty && text.utf8.count <= 2048 &&
-            !text.unicodeScalars.contains(where:forbidden.contains)
+            !text.unicodeScalars.contains(where:forbidden.contains) &&
+            (prompts != true || (1...12).contains(variables.count))
     }
-    var bytes: [UInt8] { valid ? Array(text.utf8) + (enter ? [13] : []) : [] }
+    var bytes: [UInt8] { valid && prompts != true ? Array(text.utf8) + (enter ? [13] : []) : [] }
 }
 
 struct Board: Identifiable, Codable, Equatable {
@@ -155,6 +182,14 @@ struct Board: Identifiable, Codable, Equatable {
     var grids: [String:[[String]]]?
     var symbolLabels: Bool?
     var shiftedSymbols: Bool?
+
+    // Leave space for the session toolbar and terminal even in short windows.
+    func compactKeys(paneHeight: CGFloat) -> Bool {
+        let extraRows = (functionRow == true ? 1 : 0) + (navigationRow == true ? 1 : 0)
+            + (visibleShortcuts.isEmpty && visibleMacros.isEmpty ? 0 : 1)
+        let rowBudget: CGFloat = height == .large ? 336 : 300
+        return paneHeight < rowBudget + CGFloat(extraRows) * 44 + 160
+    }
 
     var visibleShortcuts: [String] {
         guard showsShortcuts else { return [] }
@@ -438,6 +473,11 @@ struct Board: Identifiable, Codable, Equatable {
         swaps = swaps.filter { $0.key != $0.value }
     }
     var canArrangeArrows:Bool { arrowOrder.sorted() == Self.arrows.keys.sorted() }
+    static func symbolsAfter(_ key:String,showing:Bool) -> Bool {
+        if key == "#+=" || key == "abc" {return !showing}
+        return showing && !isPrintable(key)
+    }
+
     static func isPrintable(_ key:String) -> Bool {
         key.count == 1 && !["⇧","◎","⌫"].contains(key) && arrows[key] == nil
     }
@@ -951,6 +991,11 @@ final class Boards: ObservableObject {
               board.alternate(row:4,column:6) == "/" else { return }
         board.rearrangeSymbols(from:"3.1",to:"4.6",move:false)
     }
+    static func savedBoards(defaults:UserDefaults = .standard) -> [Board] {
+        guard let data = defaults.data(forKey:"keyboards.v1"),
+              let archive = try? JSONDecoder().decode(SavedProfiles.self,from:data) else { return [] }
+        return archive.items.compactMap(\.board)
+    }
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let data = defaults.data(forKey:"keyboards.v1")
@@ -1028,6 +1073,13 @@ final class Boards: ObservableObject {
         items.removeAll { $0.id == board.id }
         if active == board.id { active = items[0].id } else { persist() }
     }
+    func syncRecords(_ updated:[Board]) throws {
+        guard Set(items.map(\.id)).isSubset(of:updated.map(\.id)), unreadableArchive == nil else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        if items != updated { items=updated; persist() }
+    }
+
     func mergeBackup(_ added:[Board], activate:UUID?) {
         items.append(contentsOf:added)
         if let activate { active = activate }

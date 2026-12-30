@@ -31,9 +31,20 @@ enum Action {
     Resize(u32, u32),
     Rekey,
 }
+mod command;
+mod forwarding;
+mod sftp;
+
+enum Auxiliary {
+    File(sftp::Request),
+    Install(String),
+    Forward(forwarding::Request),
+    Command(Zeroizing<String>, oneshot::Sender<command::ResultData>),
+}
+
 pub struct Live {
     tx: mpsc::Sender<Action>,
-    installer: Option<mpsc::Sender<String>>,
+    auxiliary: Option<mpsc::Sender<Auxiliary>>,
     rx: mpsc::Receiver<(i32, Vec<u8>)>,
     _stop: oneshot::Sender<()>,
 }
@@ -106,6 +117,42 @@ struct Request {
     identity: Zeroizing<String>,
 }
 
+// The Files extension opens a pinned SFTP connection with one explicit credential.
+fn files_login_allowed(req: &Request) -> bool {
+    !req.pin.is_empty()
+        && if req.identity.is_empty() {
+            !req.password.is_empty() && req.policy != Policy::Composite
+        } else {
+            req.password.is_empty() && req.identity.len() < 65536
+        }
+}
+
+#[test]
+fn files_requires_pin_and_one_credential() {
+    let mut req = Request {
+        host: "example.invalid".into(),
+        user: "sample".into(),
+        port: 22,
+        pin: String::new(),
+        policy: Policy::Automatic,
+        password: Zeroizing::new(String::new()),
+        identity: Zeroizing::new("key".into()),
+    };
+    assert!(!files_login_allowed(&req));
+    req.pin = "pin".into();
+    assert!(files_login_allowed(&req));
+    req.password.push_str("password");
+    assert!(!files_login_allowed(&req));
+    req.identity.clear();
+    assert!(files_login_allowed(&req));
+    req.policy = Policy::Composite;
+    assert!(!files_login_allowed(&req));
+    req.password.clear();
+    assert!(!files_login_allowed(&req));
+    req.identity.push_str("key");
+    assert!(files_login_allowed(&req));
+}
+
 async fn authenticate(ssh: &mut client::Handle<Pin>, req: Request) -> Result<String, i32> {
     let (auth, method) = if req.identity.is_empty() {
         if req.policy == Policy::Composite {
@@ -145,24 +192,89 @@ async fn authenticate(ssh: &mut client::Handle<Pin>, req: Request) -> Result<Str
     Ok(method)
 }
 
+// Give the preferred address family a head start without letting a stalled
+// route consume the SSH handshake deadline. Dropping the losing future closes
+// its socket. Only the winning stream proceeds to host key verification.
+async fn first_connected<T>(
+    preferred: impl std::future::Future<Output = std::io::Result<T>>,
+    alternate: impl std::future::Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    tokio::pin!(preferred, alternate);
+    tokio::select! {
+        biased;
+        result = &mut preferred => return match result {
+            Ok(stream) => Ok(stream),
+            Err(_) => alternate.await,
+        },
+        _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+    }
+    tokio::select! {
+        result = &mut preferred => match result {
+            Ok(stream) => Ok(stream),
+            Err(_) => alternate.await,
+        },
+        result = &mut alternate => match result {
+            Ok(stream) => Ok(stream),
+            Err(_) => preferred.await,
+        },
+    }
+}
+
 // Only resolve the first hop here. Later names belong to the jump host's network.
 async fn connect_first_hop(host: &str, port: u16) -> Result<tokio::net::TcpStream, i32> {
     use std::io::ErrorKind;
-    let addresses: Vec<_> = tokio::net::lookup_host((host, port))
+    use tokio::net::TcpStream;
+    let mut addresses = tokio::net::lookup_host((host, port))
         .await
         .map_err(|_| -16)?
-        .collect();
-    if addresses.is_empty() {
-        return Err(-16);
-    }
-    tokio::net::TcpStream::connect(addresses.as_slice())
-        .await
-        .map_err(|error| match error.kind() {
-            ErrorKind::ConnectionRefused => -17,
-            ErrorKind::TimedOut => -1,
-            ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable => -18,
-            _ => -19,
-        })
+        .peekable();
+    let prefer_v6 = addresses.peek().ok_or(-16)?.is_ipv6();
+    let (preferred, alternate): (Vec<_>, Vec<_>) =
+        addresses.partition(|addr| addr.is_ipv6() == prefer_v6);
+    let connect = TcpStream::connect(preferred.as_slice());
+    let result = if alternate.is_empty() {
+        connect.await
+    } else {
+        first_connected(connect, TcpStream::connect(alternate.as_slice())).await
+    };
+    result.map_err(|error| match error.kind() {
+        ErrorKind::ConnectionRefused => -17,
+        ErrorKind::TimedOut => -1,
+        ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable => -18,
+        _ => -19,
+    })
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "current_thread")]
+async fn connect_uses_first_working_family() {
+    use std::io::{Error, ErrorKind};
+    let refused = || async { Err(Error::from(ErrorKind::ConnectionRefused)) };
+    let preferred = async { Ok(1) };
+    assert_eq!(
+        first_connected(preferred, async { panic!("unnecessary fallback") })
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        first_connected(refused(), async { Ok(2) }).await.unwrap(),
+        2
+    );
+    let stalled = std::future::pending();
+    let fallback = first_connected(stalled, async { Ok(3) });
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), fallback)
+            .await
+            .unwrap()
+            .unwrap(),
+        3
+    );
+    let slow = async {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        Ok(4)
+    };
+    assert_eq!(first_connected(slow, refused()).await.unwrap(), 4);
 }
 
 async fn run(
@@ -170,7 +282,7 @@ async fn run(
     options: Options,
     session_name: String,
     size: (u32, u32),
-    mut installs: mpsc::Receiver<String>,
+    mut requests: mpsc::Receiver<Auxiliary>,
     mut input: mpsc::Receiver<Action>,
     output: Output,
 ) -> Result<(), i32> {
@@ -233,6 +345,14 @@ async fn run(
             tunnels.push(ssh);
         }
         let ssh = tunnels.pop().ok_or(-2)?;
+        // Files opens only the SFTP subsystem, never a shell or a PTY.
+        if options.transport == 4 {
+            output
+                .send((5, method.into_bytes()))
+                .await
+                .map_err(|_| -7)?;
+            return Ok((ssh, None, tunnels, None));
+        }
         let mut channel = ssh.channel_open_session().await.map_err(|_| -6)?;
         if options.transport >= 2 {
             let command = match options.transport {
@@ -274,7 +394,7 @@ async fn run(
                 .ok_or(-10)?;
             return Ok((
                 ssh,
-                channel,
+                Some(channel),
                 tunnels,
                 Some(Zeroizing::new(value.to_string())),
             ));
@@ -308,7 +428,7 @@ async fn run(
             .send((5, method.into_bytes()))
             .await
             .map_err(|_| -7)?;
-        Ok((ssh, channel, tunnels, None))
+        Ok((ssh, Some(channel), tunnels, None))
     };
     let (ssh, channel, _tunnels, bootstrap) = tokio::select! {
         biased;
@@ -316,6 +436,15 @@ async fn run(
         result = tokio::time::timeout(Duration::from_secs(25 * count as u64), establish) => {
             result.map_err(|_| -1)??
         }
+    };
+    let Some(channel) = channel else {
+        while let Some(Auxiliary::File(request)) = next_live(&mut requests).await {
+            if !matches!(request.operation, 1 | 3) {
+                return Err(-6);
+            }
+            sftp::run(&ssh, request).await;
+        }
+        return Ok(());
     };
     if let Some(token) = bootstrap {
         drop(channel);
@@ -330,6 +459,7 @@ async fn run(
             _ => Err(-10),
         };
     }
+    let ssh = Arc::new(ssh);
     let (mut reader, writer) = channel.split();
     let send = async {
         while let Some(action) = next_live(&mut input).await {
@@ -364,8 +494,27 @@ async fn run(
         }
         Err(-7)
     };
-    let install = async {
-        while let Some(line) = next_live(&mut installs).await {
+    let auxiliary = async {
+        let mut forwards = tokio::task::JoinSet::new();
+        while let Some(request) = next_live(&mut requests).await {
+            let line = match request {
+                Auxiliary::File(request) => {
+                    sftp::run(&ssh, request).await;
+                    continue;
+                }
+                Auxiliary::Install(line) => line,
+                Auxiliary::Forward(request) => {
+                    while forwards.try_join_next().is_some() {}
+                    if forwards.len() < 4 {
+                        forwards.spawn(forwarding::listen(ssh.clone(), request));
+                    }
+                    continue;
+                }
+                Auxiliary::Command(text, reply) => {
+                    command::run(&ssh, text, reply).await;
+                    continue;
+                }
+            };
             let event =
                 tokio::time::timeout(Duration::from_secs(20), install_public_key(&ssh, &line))
                     .await
@@ -376,7 +525,7 @@ async fn run(
         }
         Ok(())
     };
-    tokio::select! {r=send=>r,r=receive=>r,r=install=>r}
+    tokio::select! {r=send=>r,r=receive=>r,r=auxiliary=>r}
 }
 
 #[repr(C)]
@@ -415,7 +564,7 @@ pub unsafe extern "C" fn moth_open_route(
         if endpoints.is_null() || !(1..=5).contains(&count) {
             return None;
         }
-        if options.transport > 3
+        if options.transport > 4
             || (options.transport != 0 && count != 1)
             || (options.transport == 3 && options.et_port == 0)
             || (options.transport == 2 && !cfg!(any(feature = "mosh", feature = "upstream-mosh")))
@@ -455,11 +604,14 @@ pub unsafe extern "C" fn moth_open_route(
             if req.host.is_empty() || req.user.is_empty() || req.port == 0 {
                 return None;
             }
+            if options.transport == 4 && !files_login_allowed(&req) {
+                return None;
+            }
             route.push(req);
         }
         let (tx, input) = mpsc::channel(64);
-        let (install_tx, installs) = mpsc::channel(1);
-        let installer = (options.transport == 0).then_some(install_tx);
+        let (request_tx, requests) = mpsc::channel(1);
+        let auxiliary = matches!(options.transport, 0 | 4).then_some(request_tx);
         let (output, rx) = mpsc::channel(16);
         let (stop, cancel) = oneshot::channel();
         std::thread::Builder::new()
@@ -471,7 +623,7 @@ pub unsafe extern "C" fn moth_open_route(
                 {
                     runtime.block_on(async {
                         let roaming = matches!(options.transport, 2 | 3);
-                        let session = run(route, options, name, (cols,rows), installs, input, output.clone());
+                        let session = run(route, options, name, (cols,rows), requests, input, output.clone());
                         tokio::pin!(session);
                         tokio::select! {
                             biased;
@@ -491,7 +643,7 @@ pub unsafe extern "C" fn moth_open_route(
             .ok()?;
         Some(Box::into_raw(Box::new(Live {
             tx,
-            installer,
+            auxiliary,
             rx,
             _stop: stop,
         })))
@@ -540,12 +692,12 @@ fn close_discards_buffered_actions_and_installations() {
         .unwrap()
         .block_on(async {
             let (tx, mut input) = mpsc::channel(64);
-            let (installer, mut installs) = mpsc::channel(1);
+            let (auxiliary, mut requests) = mpsc::channel(1);
             let (_output, rx) = mpsc::channel(1);
             let (_stop, cancel) = oneshot::channel();
             let live = Box::new(Live {
                 tx,
-                installer: Some(installer),
+                auxiliary: Some(auxiliary),
                 rx,
                 _stop,
             });
@@ -554,15 +706,15 @@ fn close_discards_buffered_actions_and_installations() {
             for _ in 0..64 {
                 live.tx.try_send(Action::Input(vec![1])).unwrap();
             }
-            live.installer
+            live.auxiliary
                 .as_ref()
                 .unwrap()
-                .try_send("fixture".into())
+                .try_send(Auxiliary::Install("fixture".into()))
                 .unwrap();
             unsafe { moth_close(Box::into_raw(live)) };
             assert!(cancel.await.is_err());
             assert!(next_live(&mut input).await.is_none());
-            assert!(next_live(&mut installs).await.is_none());
+            assert!(next_live(&mut requests).await.is_none());
         });
 }
 
@@ -650,7 +802,7 @@ fn input_pressure_and_disconnect_are_distinct() {
     let (_stop, _cancel) = oneshot::channel();
     let mut live = Live {
         tx,
-        installer: None,
+        auxiliary: None,
         rx,
         _stop,
     };
@@ -756,7 +908,7 @@ pub unsafe extern "C" fn moth_install_public_key(
     line: *const c_char,
     fingerprint: *const c_char,
 ) -> bool {
-    let Some(tx) = &handle.installer else {
+    let Some(tx) = &handle.auxiliary else {
         return false;
     };
     if line.is_null() || fingerprint.is_null() {
@@ -780,5 +932,80 @@ pub unsafe extern "C" fn moth_install_public_key(
     let Ok(canonical) = key.to_openssh() else {
         return false;
     };
-    tx.try_send(canonical).is_ok()
+    tx.try_send(Auxiliary::Install(canonical)).is_ok()
+}
+
+#[cfg(all(test, any(feature = "mosh", feature = "upstream-mosh")))]
+#[test]
+#[ignore = "requires local mosh-server"]
+fn mosh_mouse_round_trip() {
+    let server = std::process::Command::new("mosh-server")
+        .env("LANG", "en_US.UTF-8")
+        .env("MOSH_SERVER_NETWORK_TMOUT", "15")
+        .args([
+            "new",
+            "-i",
+            "127.0.0.1",
+            "-c",
+            "256",
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"stty raw -echo
+printf '\033[?1000h\033[?1006hready'
+got=$(dd bs=1 count=18 2>/dev/null)
+test "$got" = "$(printf '\033[<0;5;3M\033[<0;5;3m')" || exit 1
+printf '\033[?1000l\033[?1006lclicked'
+sleep 1"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(server.status.success());
+    let response = Zeroizing::new(String::from_utf8(server.stdout).unwrap());
+    let token = response
+        .lines()
+        .find_map(|s| s.strip_prefix("MOSH CONNECT "))
+        .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (tx, input) = mpsc::channel(8);
+        let (output, mut rx) = mpsc::channel(32);
+        let session = mobile::run("127.0.0.1", token, 80, 24, input, output);
+        let drive = async {
+            let mut seen = String::new();
+            let mut sent = false;
+            while let Some((event, chunk)) = rx.recv().await {
+                if event != 1 {
+                    continue;
+                }
+                seen.push_str(&String::from_utf8_lossy(&chunk));
+                if !sent
+                    && seen.contains("ready")
+                    && seen.contains("\x1b[?1000h")
+                    && seen.contains("\x1b[?1006h")
+                {
+                    sent = true;
+                    seen.clear();
+                    tx.send(Action::Input(b"\x1b[<0;5;3M\x1b[<0;5;3m".to_vec()))
+                        .await
+                        .unwrap();
+                }
+            }
+            assert!(sent, "missing tracking or SGR encoding");
+            assert!(
+                seen.contains("clicked"),
+                "server did not receive press and release"
+            );
+            assert!(seen.contains("\x1b[?1000l") && seen.contains("\x1b[?1006l"));
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(session, drive)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+    });
 }

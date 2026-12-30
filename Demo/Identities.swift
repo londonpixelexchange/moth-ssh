@@ -136,6 +136,9 @@ enum Vault {
     }
 
     static func delete(_ id: UUID) -> Bool {
+        #if os(iOS)
+        do {try FilesAccount.revokeKeys(id)} catch {return false}
+        #endif
         if identity(id)?.mode == .biometric {
             let result = SecItemDelete(biometricQuery(id) as CFDictionary)
             guard result == errSecSuccess || result == errSecItemNotFound else { return false }

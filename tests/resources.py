@@ -33,6 +33,42 @@ def compare(source, relative):
 
 
 info = plistlib.loads((bundle / "Info.plist").read_bytes())
+for child, suffix in [("PlugIns/MothFiles.appex", ".files"), ("PlugIns/MothWidgets.appex", ".widgets")]:
+    path = bundle / child
+    metadata = plistlib.loads((path / "Info.plist").read_bytes())
+    check(metadata["CFBundleIdentifier"] == info["CFBundleIdentifier"] + suffix, f"Wrong identifier for {child}")
+    check((path / metadata["CFBundleExecutable"]).is_file(), f"Missing executable for {child}")
+    check(metadata["CFBundleVersion"] == info["CFBundleVersion"], f"Build number mismatch for {child}")
+    if suffix == ".files":
+        extension = metadata["NSExtension"]
+        check(extension["NSExtensionPointIdentifier"] == "com.apple.fileprovider-nonui", "Wrong Files extension point")
+        check(extension["NSExtensionFileProviderDocumentGroup"] == "group." + info["CFBundleIdentifier"] + ".files",
+              "Files group mismatch")
+    elif suffix == ".widgets":
+        check(metadata["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.widgetkit-extension",
+              "Wrong widget extension point")
+print("Files and Widget executables and identifiers passed")
+# Check what Shortcuts actually receives from the build, including actions
+# that must bring a confirmation sheet to the foreground.
+actions = json.loads((bundle / "Metadata.appintents/extract.actionsdata").read_bytes())["actions"]
+for name, parameters in {
+    "OpenServerIntent": {"host"},
+    "OpenWorkspaceIntent": {"workspace"},
+    "QuickConnectIntent": set(),
+    "RunSSHCommandIntent": {"host", "command"},
+    "RunSavedMacroIntent": {"macro"},
+    "ServerStatusIntent": {"host"},
+    "TransferFileIntent": {"host", "path", "upload"},
+}.items():
+    action = actions.get(name)
+    check(action, f"Missing shortcut {name}")
+    check({p["name"] for p in action.get("parameters", [])} == parameters, f"Unexpected parameters for {name}")
+    if name != "QuickConnectIntent":
+        check(action.get("authenticationPolicy") == 1, f"Missing authentication for {name}")
+    if name != "ServerStatusIntent":
+        check(action.get("openAppWhenRun") is True, f"Expected foreground shortcut {name}")
+print("Seven Shortcuts, parameters, authentication and foreground requirements passed")
+
 check(info.get("CFBundleDisplayName") == "Moth", "Unexpected app display name")
 for key, expected in plistlib.loads((demo / "Background.plist").read_bytes()).items():
     check(info.get(key) == expected, f"Unexpected discovery or background setting {key}")
@@ -69,6 +105,10 @@ if (glyphs / "symbol_restrictions.strings").exists():
     check(not restricted.intersection(symbols + [aliases.get(name) for name in symbols]), "Restricted server symbol")
 check(not set(symbols).intersection({"apple.logo","faceid","touchid","airpods"}), "Reserved server symbol")
 print(f"{len(themes)} terminal themes, {len(symbols)} symbol names and discovery settings passed")
+
+for preview in ("moth-night.png", "moth-frost.png", "moth-mono.png"):
+    path = bundle / preview
+    check(path.is_file() and path.stat().st_size > 0, f"Missing icon preview {preview}")
 
 alternates = {p.stem for p in demo.glob("Moth*.icon")} - {"Moth"}
 check(alternates, "No alternate icon sources")

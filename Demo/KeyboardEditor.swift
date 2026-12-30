@@ -676,6 +676,12 @@ private struct MacroEditor: View {
                 Section {
                     TextField("Key label",text:$item.name)
                     LiteralField(text:$item.text,placeholder:"git status",label:"Macro text")
+                    Toggle("Variables",isOn:Binding(get:{ item.prompts == true },set:{ item.prompts = $0 ? true : nil }))
+                    if item.prompts == true {
+                        Text(verbatim:item.variables.isEmpty ? "echo {{name}}" :
+                            item.variables.map { "{{" + $0 + "}}" }.joined(separator:"  "))
+                            .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
                     Toggle("Send Return",isOn:$item.enter)
                 } footer: {
                     Text("Use a label up to 16 characters and one line up to 2,048 bytes. Macros are saved in local preferences. Never include passwords or secrets.")
@@ -694,10 +700,7 @@ private struct MacroEditor: View {
 
 extension View {
     @ViewBuilder func keyboardDesigner<Editor: View>(presented: Binding<Bool>, @ViewBuilder editor: @escaping () -> Editor) -> some View {
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            fullScreenCover(isPresented:presented,content:editor)
-        } else {
-            sheet(isPresented:presented,content:editor)
-        }
+        // Keep the draft and preview in one presentation across display changes.
+        fullScreenCover(isPresented:presented,content:editor)
     }
 }

@@ -29,7 +29,7 @@ typedef struct {
     uint8_t policy;
 } MothEndpoint;
 // Outer jump first, destination last. One to five entries.
-// 0 SSH, 1 Telnet, 2 Mosh, 3 Eternal Terminal. Zero disables SSH keepalives.
+// 0 SSH, 1 Telnet, 2 Mosh, 3 Eternal Terminal, 4 read-only pinned SFTP. Zero disables SSH keepalives.
 typedef struct {
     uint32_t keepalive;
     uint16_t et_port;
@@ -46,6 +46,34 @@ bool moth_write(MothLive *, const uint8_t *, size_t, uint32_t, uint32_t);
 // 16384-byte buffer. 1 data, 2 unknown host, 3 mismatch, 4 KEX, 5 ready, 6 zero-based route index, 10–12 public key installation result, negative end.
 int32_t moth_poll(MothLive *, uint8_t *, size_t *);
 void moth_close(MothLive *);
+
+// Open a loopback listener for the specified port on the final SSH host.
+// Port: 0 pending, positive local port, negative stopped. Stop releases it.
+// SFTP operations: list (0), read (1), exclusive create (2),
+// detailed list (3), mkdir (4). Max 8 MiB per file. Detailed entries
+// insert big-endian size (8, UINT64_MAX if unknown) and modification
+// time (4, Unix seconds, 0 if unknown) immediately after the kind.
+// Poll returns -1 while pending, -2 on failure, otherwise the byte count.
+// Lists contain NUL-terminated UTF-8 names prefixed with d or f.
+typedef struct MothFileJob MothFileJob;
+MothFileJob *moth_sftp_start(MothLive *, uint8_t, const uint8_t *, size_t, const uint8_t *, size_t);
+size_t moth_sftp_progress(const MothFileJob *, size_t *total);
+int32_t moth_sftp_poll(MothFileJob *, uint8_t *, size_t);
+void moth_sftp_free(MothFileJob *);
+
+typedef struct MothForward MothForward;
+MothForward *moth_forward_start(MothLive *, uint16_t);
+MothForward *moth_forward_bind(MothLive *, uint16_t remote, uint16_t local);
+uint16_t moth_forward_stats(const MothForward *, uint64_t *sent, uint64_t *received);
+int32_t moth_forward_port(MothForward *);
+void moth_forward_stop(MothForward *);
+
+typedef struct MothCommand MothCommand;
+MothCommand *moth_command_start(MothLive *, const uint8_t *, size_t);
+// Provide 65536 bytes. 1 writes stdout followed by stderr and both lengths
+// plus exit status. 0 pending, -1 failed. Free the job in all cases.
+int32_t moth_command_poll(MothCommand *, uint8_t *, size_t *, size_t *, uint32_t *);
+void moth_command_free(MothCommand *);
 
 // 0 import OpenSSH, 1 Ed25519, 2-4 NIST 256/384/521, 5-6 RSA 3072/4096,
 // 7 ML-DSA-44+Ed25519, 8 ML-DSA-87+P384. Nonempty passphrase required.

@@ -69,9 +69,37 @@ private final class OutputSink: TerminalDelegate {
         }
     }
 
+    // Rotate the history ring repeatedly, then check every retained command.
+    @MainActor private static func commands() {
+        let sink=OutputSink()
+        defer { withExtendedLifetime(sink) {} }
+        let model=Terminal(delegate:sink,options:TerminalOptions(cols:80,rows:24,scrollback:4096))
+        model.growsHistory=false
+        let marker="\u{1b}]133;"
+        let baseline=heapBytes()
+        let start=ContinuousClock.now
+        for number in 1...10000 {
+            let line="\(marker)A\u{7}$ \(marker)B\u{7}job \(number)\r\n\(marker)C\u{7}"
+            model.feed(text:line+"result \(number) 界\r\n\(marker)D;\(number%2)\u{7}")
+        }
+        let loaded=ContinuousClock.now
+        precondition(model.shellCommands.count==1000)
+        for (index,entry) in model.shellCommands.enumerated() {
+            let number=index+9001
+            precondition(entry.command=="job \(number)" && entry.exitCode==number%2)
+            precondition(model.commandOutput(id:entry.id)=="result \(number) 界\n")
+        }
+        let scanned=ContinuousClock.now
+        let growth=heapBytes()-baseline
+        model.feed(text:String(repeating:"old\r\n",count:5000))
+        precondition(model.shellCommands.allSatisfy {model.commandOutput(id:$0.id)==nil})
+        print("commands 10000 feed",loaded-start,"1000 output lookups",scanned-loaded,"heap growth",growth)
+    }
+
     @MainActor static func main() async throws {
         setbuf(stdout,nil)
         let mode = CommandLine.arguments[1]
+        if mode == "commands" { commands(); return }
         if mode == "sessions" { sessions(); return }
         precondition(["wrapped","bounded","growing"].contains(mode))
         let sink = OutputSink()

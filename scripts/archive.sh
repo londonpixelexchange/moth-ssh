@@ -6,6 +6,7 @@ root="$PWD"
 work=${1:?Pass a fresh absolute output directory}
 [[ "$work" == /* && ! -e "$work" ]] || { echo "Expected a new absolute output path" >&2; exit 2; }
 mkdir "$work"
+work=$(cd -P "$work" && pwd -P)
 stage="$work/project"
 mkdir "$stage"
 export MOTH_MOSH_DIR="$work/native" CARGO_TARGET_DIR="$work/target" IPHONEOS_DEPLOYMENT_TARGET=17.0
@@ -37,7 +38,7 @@ fi
 xcrun xcodebuild -project "$stage/MothSSH.xcodeproj" -scheme Moth -configuration Release \
     -destination "generic/platform=iOS" -archivePath "$archive" -derivedDataPath "$work/DerivedData" \
     "${signing[@]}" DEBUG_INFORMATION_FORMAT=dwarf-with-dsym LD_GENERATE_MAP_FILE=YES \
-    'LD_MAP_FILE_PATH=$(TARGET_TEMP_DIR)/$(PRODUCT_NAME).map' archive
+    'LD_MAP_FILE_PATH=$(TARGET_TEMP_DIR)/$(PRODUCT_NAME)-$(CURRENT_ARCH).map' archive
 app="$archive/Products/Applications/Moth.app"
 python3 -B tests/archive.py "$archive" "$work/DerivedData"
 python3 -B scripts/notices.py --upstream-mosh "$MOTH_MOSH_DIR" --check --output "$app/SoftwareNotices.json"

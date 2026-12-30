@@ -169,9 +169,6 @@ This check establishes source compatibility only.
 * Share EscapeSequenceParser, Terminal, BufferSet, BufferLine, CircularList,
   CharData, UnicodeWidthData, Colors, KittyKeyboard and ShellIntegration.
   Preserve Moth's changes and tests in a single versioned package.
-* Start with the existing Apple and iOS views. Mac/MetalTerminalRenderer
-  imports AppKit. Separate glyph layout and draw commands from macOS view,
-  font and event handling before considering renderer reuse.
 * Audit SixelDcsHandler and KittyGraphics for decoded size, storage and
   filesystem access before enabling images. Gate clipboard and hyperlink
   actions in a platform delegate.

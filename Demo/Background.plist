@@ -2,6 +2,21 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>UIFileSharingEnabled</key>
+    <true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
+    <key>NSUserActivityTypes</key>
+    <array><string>dev.getmoth.ssh.tmux</string></array>
+    <key>NSSupportsLiveActivities</key>
+    <true/>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLSchemes</key>
+        <array><string>mothssh</string></array>
+    </dict></array>
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true/>
     <key>NSBonjourServices</key>
     <array><string>_ssh._tcp</string></array>
     <key>UIBackgroundModes</key>

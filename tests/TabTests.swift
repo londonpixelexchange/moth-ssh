@@ -2,6 +2,52 @@ import Foundation
 
 @main enum TabTests {
     static func main() throws {
+        let name = "Café"
+        let url = FavouriteLink.url(name)
+        let key = FavouriteLink.key(url)!
+        precondition(!url.absoluteString.contains("Caf"))
+        let equivalent = name.decomposedStringWithCanonicalMapping
+        precondition(FavouriteLink.uniqueMatch(key,in:[equivalent],name:{ $0 }) == name)
+        precondition(FavouriteLink.uniqueMatch(key,in:[name,equivalent],name:{ $0 }) == nil)
+        precondition(FavouriteLink.uniqueMatch(key,in:[name],name:{ _ in nil }) == nil)
+        precondition(FavouriteLink.uniqueMatch(FavouriteLink.token(""),in:[""],name:{ $0 }) == nil)
+        for bad in [url.absoluteString+"?query",url.absoluteString+"#fragment",
+                    "mothssh://user@favourites/"+key,"mothssh://favourites/"+String(repeating:"g",count:64)] {
+            precondition(FavouriteLink.key(URL(string:bad)!) == nil)
+        }
+        print("Favourite widget URLs, removed and ambiguous aliases passed")
+        let marks = SearchMarks(rows:[8,9,10],selected:10)
+        precondition(marks.fraction(for:8,top:9,count:3) == nil)
+        precondition(marks.fraction(for:10,top:9,count:3) == 0.5)
+        precondition(marks.fraction(for:12,top:9,count:3) == nil)
+        precondition(marks.fraction(for:9,top:9,count:0) == nil)
+        let sourceID = UUID(), targetID = UUID(), outsider = UUID()
+        let live = [sourceID:UUID(), targetID:UUID(), outsider:UUID()]
+        precondition(BroadcastGroup(source:sourceID,selected:[targetID,outsider],live:live) == nil)
+        precondition(BroadcastGroup(source:sourceID,selected:[sourceID,UUID()],live:live) == nil)
+        let group = BroadcastGroup(source:sourceID,selected:[sourceID,targetID],live:live)!
+        precondition(group.members[outsider] == nil && group.valid(source:sourceID,live:live))
+        precondition(!group.valid(source:targetID,live:live))
+        var replaced = live
+        replaced[targetID] = UUID()
+        precondition(!group.valid(source:sourceID,live:replaced))
+        replaced[targetID] = nil
+        precondition(!group.valid(source:sourceID,live:replaced))
+        var filter = PaletteSearch()
+        filter.step(backwards:true,count:3)
+        precondition(filter.index == 2)
+        filter.step(backwards:false,count:3)
+        precondition(filter.index == 0)
+        filter.step(backwards:false,count:3)
+        filter.query = "  SCROLL   find "
+        precondition(filter.index == 0 && filter.matches("Find in scrollback"))
+        precondition(!filter.matches("Find"))
+        filter.step(backwards:true,count:0)
+        precondition(filter.index == 0)
+        precondition(ConnectionCheck.checks(for:-16) == [.address])
+        precondition(ConnectionCheck.checks(for:-5) == [.login])
+        precondition(ConnectionCheck.checks(for:3) == [.fingerprint])
+        precondition(ConnectionCheck.checks(for:-8).isEmpty)
         precondition(SessionEnd(rawValue:-8)?.closesTab(keepOpen:false) == true)
         precondition(SessionEnd(rawValue:-8)?.closesTab(keepOpen:true) == false)
         precondition(SessionEnd(rawValue:-15)?.closesTab(keepOpen:false) == false)
@@ -173,6 +219,160 @@ import Foundation
         tabs.update(first,state:.inactive,destination:address,hostID:server.id)
         precondition(tabs.connectionTab(for:server,includePending:true) == nil)
         ready(first,session)
+        do {
+            let extra = Tabs(storage:file,defaults:defaults,persistent:false)
+            precondition(extra.record(extra.selected) == nil)
+            extra.remember(extra.selected,destination:address,hostID:server.id,theme:"",boardID:nil,remoteSession:nil)
+            extra.open()
+            extra.persist()
+            precondition(read().selected == first && read().items.count == 1)
+            print("Additional windows neither inherit nor overwrite primary tabs")
+            let url = directory.appendingPathComponent("layouts.json")
+            let store = WorkspaceStore(url:url)
+            let single = tabs.layout(named:"  Lab  ")!
+            store.save(single)
+            precondition(WorkspaceStore(url:url).items == [single] && single.name == "Lab")
+            let continuation=Tabs(storage:directory.appendingPathComponent("continuation.json"),defaults:defaults)
+            var peer=server
+            peer.address.tmux="notes"
+            peer.address.mode = .ssh
+            let target=SavedWorkspace(name:"Lab",hosts:[peer.id],selection:0,panes:[])
+            try continuation.restore(target,hosts:[peer],unmounted:true,handoff:"notes")
+            precondition(continuation.record(continuation.selected)?.remoteSession=="notes")
+            do { try continuation.restore(target,hosts:[peer],unmounted:false,handoff:"other");preconditionFailure() }
+            catch Tabs.OpenError.unavailable {}
+            let original=continuation.selected
+            try continuation.restore(target,hosts:[peer],unmounted:false,handoff:"notes")
+            precondition(continuation.selected==original && continuation.items.count==1)
+            peer.address.tmux=nil
+            peer.address.disableAutomaticTmux=false
+            peer.address.initialCommand=nil
+            let generatedSession=peer.address.sshSession(restoring:nil)!
+            try continuation.restore(target,hosts:[peer],unmounted:false,handoff:generatedSession)
+            precondition(continuation.selected != original && continuation.items.count==2)
+            precondition(continuation.record(continuation.selected)?.remoteSession==generatedSession)
+            peer.address.hops=[JumpHost(host:"jump.invalid",user:"test")]
+            do {try continuation.restore(target,hosts:[peer],unmounted:false,handoff:generatedSession);preconditionFailure()}
+            catch Tabs.OpenError.unavailable {}
+            precondition(continuation.items.count==2)
+            print("Handoff reuses the exact session, separates generated sessions and rejects jumps")
+            let triple=SavedWorkspace(name:"Three",hosts:[server.id,server.id,server.id],
+                                      selection:1,panes:[2,0],share:0.62)
+            let restoredTriple=Tabs(persistent:false)
+            try restoredTriple.restore(triple,hosts:[server],unmounted:true)
+            precondition(restoredTriple.pair==nil && restoredTriple.pairedTabs?.share==0.62)
+            let snapshot=restoredTriple.layout(named:"Three")!
+            restoredTriple.selected=restoredTriple.items[0].id
+            restoredTriple.changeAxis()
+            let stacked=restoredTriple.layout(named:"Stack")!
+            precondition(stacked.stacked==true && stacked.share==0.62)
+            let again=Tabs(persistent:false)
+            try again.restore(stacked,hosts:[server],unmounted:true)
+            precondition(again.pair?.vertical==true && again.pair?.leftWidth(in:502)==290)
+            again.place(again.selected,replacing:again.pair!.left)
+            precondition(again.pair?.vertical==true && again.pair?.share==0.62)
+            let moved=again.selected
+            for axis in [false,true] {
+                for first in [true,false] {
+                    again.movePane(moved,stacked:axis,first:first)
+                    precondition(again.pair?.vertical==axis && again.selected==moved)
+                    precondition((again.pair?.left==moved)==first && again.pair?.share==0.62)
+                }
+            }
+            var draftStack=WorkspaceDraft(stacked)
+            draftStack.place(draftStack.pair!.left,onRight:true)
+            precondition(draftStack.layout?.stacked==true)
+            draftStack.setStacked(false)
+            precondition(draftStack.layout?.stacked==nil)
+            precondition(snapshot.selection==1 && snapshot.panes==[2,0] && snapshot.share==0.62)
+            var edit=WorkspaceDraft(snapshot)
+            edit.slots.swapAt(1,2)
+            precondition(edit.layout?.selection==2 && edit.layout?.panes==[1,0])
+            edit.place(edit.slots[0].id,onRight:false)
+            precondition(edit.layout?.panes==[0,1] && edit.layout?.share==0.62)
+            edit.place(edit.focus,onRight:true)
+            precondition(edit.layout?.panes==[0,2])
+            edit.remove(edit.slots[1].id)
+            precondition(edit.layout?.panes==[0,1] && edit.layout?.selection==1)
+            edit.setSplit(false)
+            precondition(edit.layout?.panes==[] && edit.layout?.share==nil)
+            edit.setSplit(true)
+            edit.resize(0.65)
+            precondition(edit.layout?.panes==[1,0] && edit.layout?.share==0.65)
+            let double = SavedWorkspace(name:"Pair",hosts:[server.id,server.id],selection:1,panes:[1,0])
+            store.save(double)
+            var draft=WorkspaceDraft(double)
+            precondition(draft.layout==double)
+            draft.name="lab"
+            precondition(!store.canEdit(draft.layout!))
+            draft.name="Test"
+            draft.slots.swapAt(0,1)
+            precondition(draft.layout?.selection==0 && draft.layout?.panes==[0,1])
+            draft.select(draft.slots[1].id)
+            precondition(draft.layout?.selection==1 && draft.layout?.panes==[0,1])
+            draft.remove(draft.focus)
+            precondition(draft.layout?.panes==[] && draft.layout?.selection==0)
+            store.update(draft)
+            precondition(WorkspaceStore(url:url).items.last==draft.layout && draft.layout?.id==double.id)
+            draft.name="Stale"
+            store.update(draft)
+            precondition(store.failed && store.items.last?.name=="Test")
+            store.failed=false
+            print("Workspace edits preserve shortcut IDs and reject stale changes")
+            let isolated = Tabs(storage:directory.appendingPathComponent("pair.json"),defaults:defaults)
+            var withCommand = server
+            withCommand.address.initialCommand = "echo login"
+            try isolated.restore(double,hosts:[withCommand],unmounted:true)
+            precondition(isolated.record(isolated.selected)?.destination.initialCommand == nil)
+            try isolated.restore(double,hosts:[withCommand],unmounted:false)
+            let ids = isolated.items.map(\.id)
+            precondition(ids.count == 2 && Set(ids).count == 2 && isolated.selected == ids[1])
+            precondition(isolated.pair == Tabs.Pair(left:ids[1],right:ids[0]))
+            precondition(isolated.layout(named:"Pair")?.hosts == double.hosts)
+            let panes=isolated.pair!
+            precondition(panes.adjusted(in:1002,step:0.05)==0.55 && panes.adjusted(in:642,step:-0.05)==0.5)
+            isolated.moveAdjacent(ids[1],backwards:true)
+            precondition(isolated.items.map(\.id)==ids.reversed() && isolated.pair==panes)
+            isolated.moveAdjacent(ids[1],backwards:true)
+            isolated.moveAdjacent(ids[0],backwards:true)
+            precondition(isolated.items.map(\.id)==ids.reversed())
+            isolated.moveAdjacent(ids[1],backwards:false)
+            precondition(isolated.items.map(\.id)==ids)
+            isolated.resize(panes,share:0.65)
+            let resized=isolated.layout(named:"Wide")!
+            precondition(resized.share==0.65 && isolated.pair?.leftWidth(in:1002)==650)
+            precondition(isolated.pair?.leftWidth(in:702)==380 && isolated.pair?.leftWidth(in:642)==320)
+            precondition(isolated.pair?.leftWidth(in:1002,translation:-700)==320)
+            isolated.resize(panes,share:0.25)
+            precondition(isolated.pair?.share==0.65)
+            isolated.place(ids[0],replacing:ids[1])
+            precondition(isolated.pair?.share==0.65)
+            let encoded=try JSONEncoder().encode(resized)
+            let decoded=try JSONDecoder().decode(SavedWorkspace.self,from:encoded)
+            try isolated.restore(decoded,hosts:[server],unmounted:false)
+            precondition(isolated.pair?.share==0.65)
+            for value in [Double.nan,-1,0,1,2] {
+                var bad=resized
+                bad.share=value
+                precondition(!bad.valid)
+            }
+            print("Split sizing, minimum pane width, stale gestures and workspace round trip passed")
+            try isolated.restore(double,hosts:[server],unmounted:false)
+            precondition(isolated.items.map(\.id) == ids)
+            do { try isolated.restore(double,hosts:[],unmounted:false); preconditionFailure() }
+            catch Tabs.OpenError.unavailable {}
+            for _ in 0..<4 { isolated.open() }
+            let before = isolated.items.map(\.id)
+            do { try isolated.restore(double,hosts:[changed],unmounted:false); preconditionFailure() }
+            catch Tabs.OpenError.full {}
+            precondition(isolated.items.map(\.id) == before)
+            precondition(!SavedWorkspace(name:"Bad",hosts:[server.id],selection:0,panes:[0,1]).valid)
+            try Data("bad".utf8).write(to:url)
+            store.remove(single.id)
+            let bytes = try Data(contentsOf:url)
+            precondition(store.failed && bytes == Data("bad".utf8))
+            print("Named layouts, repeated hosts, missing profiles, capacity and corrupt storage passed")
+        }
         tabs.open(host:server)
         let attempt = tabs.selected
         tabs.update(attempt,state:.connecting,destination:address,hostID:server.id)
@@ -270,6 +470,83 @@ import Foundation
         precondition(restored.items.allSatisfy { !$0.online && $0.startingHost == nil })
         precondition(restored.record(first)?.destination.initialCommand == nil)
         precondition(restored.connectionTab(for:server) == nil)
+        let single = Tabs(persistent:false)
+        let original = single.selected
+        single.toggleSplit()
+        let splitDraft = single.selected
+        precondition(single.items.count == 2 && single.pair == Tabs.Pair(left:original,right:splitDraft))
+        single.showAsTab(original)
+        precondition(single.selected == original && single.pair == nil)
+        single.splitRight(splitDraft)
+        precondition(single.selected == splitDraft && single.pair == Tabs.Pair(left:original,right:splitDraft))
+        single.remove(splitDraft)
+        single.open()
+        single.splitRight(single.selected,beside:original)
+        precondition(single.pair == Tabs.Pair(left:original,right:single.selected))
+        let split = read()
+        let separate = Tabs(persistent:false)
+        separate.toggleSplit()
+        let originalPair = separate.pair!
+        separate.resize(originalPair,share:0.6)
+        separate.open()
+        let extra = separate.selected
+        precondition(separate.pair == nil && separate.pairedTabs?.share == 0.6)
+        separate.selected = originalPair.left
+        precondition(separate.pair?.right == originalPair.right && separate.pair?.share == 0.6)
+        separate.selected = extra
+        separate.remove(originalPair.right)
+        precondition(separate.pairedTabs == nil && separate.selected == extra)
+        split.toggleSplit()
+        precondition(split.pair == Tabs.Pair(left:last,right:first))
+        let order = split.items.map(\.id)
+        split.showAsTab(first)
+        precondition(split.selected == first && read().pair == nil)
+        split.selected = last
+        split.splitRight(first)
+        precondition(split.items.map(\.id) == order && split.selected == first)
+        precondition(read().pair == Tabs.Pair(left:last,right:first))
+        split.selected = last
+        let panes = split.pair
+        split.moveTab(first,to:last)
+        precondition(split.items.last?.id == first && split.selected == last && split.pair == panes)
+        precondition(read().items.map(\.id) == Array(order.dropFirst()) + [first])
+        split.moveTab(first,to:order[1])
+        precondition(split.items.map(\.id) == order && read().pair == panes)
+        for (height,preferred,expected) in [(188,14,11),(240,14,14),(190,16,16),(96,14,10),(0,14,14)] {
+            let result = WorkspaceLayout.terminalSize(preferred,height:CGFloat(height)) { ceil(CGFloat($0)*1.35) }
+            precondition(result == expected)
+        }
+        for (width, regular, wide) in [(951.0,true,true),(466,false,false),(382,false,false),
+                                       (951,true,true),(744,true,true),(844,false,false),
+                                       (641,true,false),(642,true,true),(1024,true,true)] {
+            let layout = WorkspaceLayout(width:width,regular:regular)
+            precondition(layout.wide == wide)
+            precondition(layout.visiblePair(split.pair) == (wide ? panes : nil))
+            precondition(wide ? width - layout.sidebarWidth >= 400 : layout.sidebarWidth == 0)
+        }
+        precondition(split.pair == panes && split.selected == last)
+        split.place(last,replacing:first)
+        precondition(split.selected == last && split.pair == Tabs.Pair(left:first,right:last))
+        precondition(read().pair == split.pair)
+        let middle = split.items[2].id
+        split.place(middle,replacing:first)
+        precondition(split.pair == Tabs.Pair(left:middle,right:last) && split.selected == middle)
+        let savedPair = split.pair
+        split.selected = first
+        precondition(split.pair == nil && split.pairedTabs == savedPair)
+        let dormant=read()
+        precondition(dormant.selected==first && dormant.pair==nil && dormant.pairedTabs==savedPair)
+        dormant.selected=last
+        precondition(dormant.pair==savedPair)
+        split.selected = last
+        precondition(split.pair == savedPair)
+        split.selected = middle
+        split.remove(middle)
+        precondition(split.selected == last && split.pair == nil && read().pair == nil)
+        precondition(!Tabs.Pair(left:last,right:last).valid(in:[last],selection:last))
+        precondition(!Tabs.Pair(left:first,right:last).valid(in:[last],selection:last))
+        tabs.persist()
+        print("Split, swap, replace, restore, missing panes and close passed")
         tabs.remove(last)
         ready(last,UUID())
         precondition(tabs.record(last) == nil && read().items.count == 5)

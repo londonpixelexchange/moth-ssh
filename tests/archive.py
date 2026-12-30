@@ -73,7 +73,7 @@ check(any(item["components"] == "Mosh 1.4.0 · OCB" and
           item["text"].endswith("OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.")
           for item in notices), "Incomplete OCB disclaimer")
 if len(sys.argv) > 2:
-    maps = list(Path(sys.argv[2]).rglob("Moth.map"))
+    maps = list(Path(sys.argv[2]).rglob("Moth-arm64.map"))
     check(len(maps) == 1, "Expected a single release link map")
     linked = maps[0].read_text().split("# Dead Stripped Symbols:")[0]
     for name in ("new", "pump", "free"):
@@ -85,8 +85,8 @@ if len(sys.argv) > 2:
 info = read(app / "Info.plist")
 for key, expected in {
     "CFBundleIdentifier": "dev.getmoth.ssh",
-    "CFBundleShortVersionString": "0.1.0",
-    "CFBundleVersion": "1",
+    "CFBundleShortVersionString": "1.1.0",
+    "CFBundleVersion": "2",
     "CFBundleDisplayName": "Moth",
     "CFBundleSupportedPlatforms": ["iPhoneOS"],
     "MinimumOSVersion": "17.0",
@@ -95,6 +95,8 @@ for key, expected in {
     check(info.get(key) == expected, f"Unexpected {key}: {info.get(key)}")
 check(read(archive / "Info.plist")["ApplicationProperties"]["ApplicationPath"] == "Applications/Moth.app",
       "Expected a single installable app")
+check(not (app / "Watch").exists(), "Unexpected Watch payload")
+check({p.name for p in (app / "PlugIns").iterdir()} == {"MothFiles.appex", "MothWidgets.appex"}, "Unexpected extension set")
 ids = uuids(binary)
 check(set(ids) == {"(arm64)"} and ids == uuids(symbols), "Device executable and symbols differ")
 # The deployment target in the plist can differ from the linked executable.
@@ -103,6 +105,20 @@ fields = [line.split() for line in build.splitlines()]
 check(["platform", "IOS"] in fields, "Expected a physical iOS build")
 check(["minos", info["MinimumOSVersion"]] in fields, "Executable and plist deployment targets differ")
 print("Device archive metadata and matching arm64 symbols passed")
+for path, platform in [("PlugIns/MothFiles.appex", "IOS"), ("PlugIns/MothWidgets.appex", "IOS")]:
+    child = app / path
+    meta = read(child / "Info.plist")
+    executable = child / meta["CFBundleExecutable"]
+    symbol_file = archive / "dSYMs" / (child.name + ".dSYM") / "Contents/Resources/DWARF" / executable.name
+    check(meta["CFBundleShortVersionString"] == info["CFBundleShortVersionString"],
+          f"Version mismatch in {path}")
+    check(executable.is_file() and symbol_file.is_file(), f"Missing executable or symbols for {path}")
+    identifiers = uuids(executable)
+    check(identifiers and identifiers == uuids(symbol_file), f"Unmatched symbols for {path}")
+    version = subprocess.check_output(["xcrun", "vtool", "-show-build", executable], text=True)
+    check(["platform", platform] in [line.split() for line in version.splitlines()],
+          f"Unexpected platform in {path}")
+print("Files and Widget device platforms, versions and debug symbols passed")
 privacy = read(app / "PrivacyInfo.xcprivacy")
 check(privacy["NSPrivacyTracking"] is False and not privacy["NSPrivacyTrackingDomains"], "Review tracking declaration")
 for key in ("NSFaceIDUsageDescription", "NSLocalNetworkUsageDescription",
@@ -111,4 +127,5 @@ for key in ("NSFaceIDUsageDescription", "NSLocalNetworkUsageDescription",
 check("NSLocationAlwaysAndWhenInUseUsageDescription" not in info, "Unexpected Always permission")
 check(info.get("NSLocationDefaultAccuracyReduced") is True, "Expected approximate location by default")
 check(info.get("UIBackgroundModes") == ["location"], "Unexpected background modes")
+check("BGTaskSchedulerPermittedIdentifiers" not in info, "Unexpected background scheduler")
 print("Privacy manifest and permission descriptions present")

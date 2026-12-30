@@ -71,15 +71,32 @@ enum ImportFile {
     static func read(_ url:URL, limit:Int = serverLimit) throws -> Data {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard try url.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile == true else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        let file = try FileHandle(forReadingFrom:url)
-        defer { try? file.close() }
-        return try readDescriptor(file.fileDescriptor,limit:limit)
+        return try readRegularFile(url,limit:limit)
     }
 
-    fileprivate static func readDescriptor(_ descriptor:Int32,limit:Int) throws -> Data {
+    // Validate the opened file, not a path that can change before the read.
+    // Nonblocking open also lets us reject named pipes without waiting.
+    fileprivate static func readRegularFile(_ url:URL,limit:Int) throws -> Data {
+        guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
+        let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return Darwin.open(path,O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+        }
+        guard fd >= 0 else {
+            throw CocoaError(errno == ENOENT ? .fileReadNoSuchFile : .fileReadUnknown)
+        }
+        defer { Darwin.close(fd) }
+        var info = stat()
+        guard fstat(fd,&info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size >= 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        guard info.st_size <= limit else { throw CocoaError(.fileReadTooLarge) }
+        let data = try readDescriptor(fd,limit:Int(info.st_size))
+        guard data.count == info.st_size else { throw CocoaError(.fileReadCorruptFile) }
+        return data
+    }
+
+    private static func readDescriptor(_ descriptor:Int32,limit:Int) throws -> Data {
         try collect(limit:limit) { buffer in
             while true {
                 let n = Darwin.read(descriptor,buffer.baseAddress!,buffer.count)
@@ -119,19 +136,7 @@ enum LocalArchive {
     var limit:Int { self == .library ? 64 * 1024 * 1024 : 1024 * 1024 }
 
     func read(_ url:URL) throws -> Data {
-        let fd = Darwin.open(url.path,O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
-        guard fd >= 0 else {
-            throw CocoaError(errno == ENOENT ? .fileReadNoSuchFile : .fileReadUnknown)
-        }
-        defer { Darwin.close(fd) }
-        var info = stat()
-        guard fstat(fd,&info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size >= 0 else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        guard info.st_size <= limit else { throw CocoaError(.fileReadTooLarge) }
-        let data = try ImportFile.readDescriptor(fd,limit:Int(info.st_size))
-        guard data.count == info.st_size else { throw CocoaError(.fileReadCorruptFile) }
-        return data
+        try ImportFile.readRegularFile(url,limit:limit)
     }
 
     private static func exists(_ url:URL) throws -> Bool {
@@ -377,6 +382,17 @@ struct Destination: Codable, Hashable {
         return hops.count <= 4 && route.allSatisfy(\.valid) &&
             Set(route.map(\.endpoint)).count == route.count && Set(hops.map(\.id)).count == hops.count
     }
+    enum FilesIssue { case transport, jumpHosts, authentication, invalidSettings, missingPin }
+
+    var filesIssue: FilesIssue? {
+        guard mode == .ssh else { return .transport }
+        guard hops.isEmpty else { return .jumpHosts }
+        guard policy != 2 || identityID != nil else { return .authentication }
+        guard routeValid else { return .invalidSettings }
+        guard !pin.isEmpty else { return .missingPin }
+        return nil
+    }
+
     func sameRoute(_ other:Destination) -> Bool {
         mode == other.mode && tmux == other.tmux &&
             (mode != .eternal || UInt16(servicePort) == UInt16(other.servicePort)) &&
@@ -897,6 +913,19 @@ final class Library: ObservableObject {
             $0.connections = nil
             $0.lastUsed = nil
         }
+    }
+
+    func syncRecords(_ records:[Host], folders:[String]) throws {
+        let existing=Dictionary(uniqueKeysWithValues:hosts.map { ($0.id,$0) })
+        let updated=records.map { record in
+            var item=record
+            item.lastUsed=existing[item.id]?.lastUsed
+            item.connections=existing[item.id]?.connections
+            return item
+        }
+        guard Set(existing.keys).isSubset(of:updated.map(\.id)) else {throw CocoaError(.fileWriteUnknown)}
+        if hosts==updated && Set(folders).isSubset(of:groups) {return}
+        guard commit(updated,folders:savedFolders.union(folders)) else {throw CocoaError(.fileWriteUnknown)}
     }
 
     func mergeBackup(hosts added:[Host], folders:[String], folded:[String]) -> Bool {

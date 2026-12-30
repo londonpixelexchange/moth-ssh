@@ -173,6 +173,7 @@ struct Keys: View {
     @Environment(\.colorSchemeContrast) private var contrast
     let board: Board
     let palette: Palette
+    var paneSize: CGSize?
     var boardSelection: Binding<UUID?>?
     var applicationMode: () -> Bool = { false }
     var configure: (() -> Void)?
@@ -192,8 +193,9 @@ struct Keys: View {
     @State private var symbols = false
     private var caps: Bool { latch.caps }
     @State private var pending: KeyMacro?
+    @State private var prompting: KeyMacro?
     @State private var feedback = 0
-    private var compact: Bool { vertical == .compact }
+    private var compact: Bool { vertical == .compact || board.compactKeys(paneHeight:paneSize?.height ?? .infinity) }
 
     var body: some View {
         let paint = KeyPaint(board,terminal:palette)
@@ -206,18 +208,28 @@ struct Keys: View {
                 }
             }
         }
+        // Cancel gestures tied to old hit regions without dismissing a macro prompt.
+        .id(paneSize?.width)
         .coordinateSpace(name:keyboardSpace)
         .onPreferenceChange(KeyFrames.self) { frames = $0 }
-        .onChange(of:phase) { if phase != .active { reset(); pending = nil } }
+        .onChange(of:phase) { if phase != .active { reset(); pending = nil; prompting = nil } }
         .environment(\.layoutDirection,.leftToRight)
         .padding(.horizontal, 4).padding(.vertical, 5)
         .background(paint.base.ignoresSafeArea(edges: .bottom))
         .sensoryFeedback(.impact(weight: .light, intensity: 0.45), trigger: feedback)
+        .sheet(item:$prompting) { macro in
+            VariablePrompt(macro:macro) { expanded in
+                guard phase == .active, board.macros?.contains(macro) == true else { return }
+                prompting = nil
+                send(expanded.bytes)
+                reset()
+            }
+        }
         .alert("Send macro and Return?", isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),presenting:pending) { macro in
             Button("Send") { send(macro.bytes); reset() }
             Button("Cancel",role:.cancel) {}
         } message: { macro in Text(macro.text) }
-        .onChange(of: board) { reset(); pending = nil }
+        .onChange(of: board) { reset(); pending = nil; prompting = nil }
         .onChange(of: swapMode) { reset() }
     }
 
@@ -245,7 +257,8 @@ struct Keys: View {
                     HStack(spacing:0) {
                         ForEach(macros) { macro in
                             Button {
-                                if macro.enter { pending = macro }
+                                if macro.prompts == true { prompting = macro }
+                                else if macro.enter { pending = macro }
                                 else { send(macro.bytes); reset() }
                             } label: {
                                 Label(macro.name,systemImage:macro.enter ? "return" : "text.cursor")
@@ -362,7 +375,7 @@ struct Keys: View {
             // Keep the gesture alive when one-shot Shift changes the hint.
             FlickKey(label: label, primary: key, alternate: alternate, rate:board.repeatRate ?? 14, delay:board.repeatDelay ?? 400, hold:board.hold == true, preview:board.previews == true, paint:paint, font:board.legendFont(23,weight:.medium), press: press,beginHold:beginHold,emit:emit)
         } else if Board.arrows[key] != nil || key == "⌫" || key == "space" || (key.count == 1 && key != "⇧" && key != "◎") {
-            RepeatKey(label:label,key:key,rate:board.repeatRate ?? 14,delay:board.repeatDelay ?? 400,press:press,beginHold:beginHold,emit:emit)
+            RepeatKey(label:label,key:key,rate:board.repeatRate ?? 14,delay:board.repeatDelay ?? 400,press:press,beginHold:beginHold,emit:emit,finishRepeat:finishKey)
         } else {
             Button { press(key) } label: { label }
                 .buttonStyle(KeyPressStyle())
@@ -389,6 +402,7 @@ struct Keys: View {
                 } else if let (_,key) = target(at:value.location,modifier:modifier) {
                     if board.haptics { feedback += 1 }
                     send(mods.adding(modifier).bytes(key,application:applicationMode()))
+                    finishKey(key)
                     mods = latch.retained()
                 }
             }
@@ -431,6 +445,10 @@ struct Keys: View {
         send(stroke.bytes(arrow:arrow,application:applicationMode()))
     }
 
+    private func finishKey(_ key:String) {
+        symbols = Board.symbolsAfter(key,showing:symbols)
+    }
+
     private func press(_ key: String) {
         if board.haptics { feedback += 1 }
         switch key {
@@ -439,11 +457,12 @@ struct Keys: View {
             return
         case "ctrl": mods.ctrl = latch.toggle(key,active:mods.ctrl,sticky:board.sticky != false); return
         case "alt": mods.alt = latch.toggle(key,active:mods.alt,sticky:board.sticky != false); return
-        case "#+=", "abc": symbols.toggle(); return
+        case "#+=", "abc": finishKey(key); return
         case "◎": return
         default: break
         }
         send(mods.bytes(key, application: applicationMode()))
+        finishKey(key)
         mods = latch.retained()
     }
 }
@@ -562,6 +581,7 @@ private struct RepeatKey<Label: View>: View {
     let press: (String) -> Void
     let beginHold: (String) -> HeldKey
     let emit: (HeldKey,String?) -> Void
+    let finishRepeat:(String)->Void
     @GestureState private var down: Bool?
     @State private var heldKey: HeldKey?
 
@@ -571,7 +591,9 @@ private struct RepeatKey<Label: View>: View {
                 state = abs(value.translation.width) < 44 && abs(value.translation.height) < 44
             }.onEnded { value in
                 defer { heldKey = nil }
-                if heldKey == nil && abs(value.translation.width) < 44 && abs(value.translation.height) < 44 {
+                if let heldKey {
+                    finishRepeat(heldKey.key)
+                } else if abs(value.translation.width) < 44 && abs(value.translation.height) < 44 {
                     press(key)
                 }
             })
@@ -605,5 +627,52 @@ private struct RepeatPress: ViewModifier {
 private extension View {
     func repeatWhilePressed(active:Bool, rate:Int, delay:Int, action:@escaping () -> Void) -> some View {
         modifier(RepeatPress(active:active,rate:rate,delay:delay,action:action))
+    }
+}
+
+struct VariablePrompt:View {
+    var endpoint:String? = nil
+    let macro:KeyMacro
+    let accept:(KeyMacro)->Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var values = [String:String]()
+    @State private var confirmation:KeyMacro?
+
+    var body:some View {
+        let filled = macro.filling(values)
+        NavigationStack {
+            Form {
+                if let endpoint { Section("Host") { Text(verbatim:endpoint).font(.body.monospaced()) } }
+                if !macro.variables.isEmpty {
+                    Section("Variables") {
+                        ForEach(macro.variables,id:\.self) { name in
+                            TextField(name,text:Binding(get:{ values[name] ?? "" },set:{
+                                if $0.utf8.count <= 2048 { values[name] = $0 }
+                            })).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        }
+                    }
+                }
+                Section("Macro text") {
+                    Text(verbatim:filled?.text ?? macro.text).font(.body.monospaced())
+                        .environment(\.layoutDirection,.leftToRight)
+                }
+            }
+            .navigationTitle(Text(verbatim:macro.name))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("Send") {
+                        guard let filled else { return }
+                        if filled.enter { confirmation = filled } else { accept(filled) }
+                    }.disabled(filled == nil)
+                }
+            }
+            .alert("Send macro and Return?",isPresented:Binding(get:{ confirmation != nil },
+                set:{ if !$0 { confirmation = nil } }),presenting:confirmation) { item in
+                    Button("Send") { accept(item) }
+                    Button("Cancel",role:.cancel) {}
+                } message: { item in Text(verbatim:item.text) }
+        }
     }
 }

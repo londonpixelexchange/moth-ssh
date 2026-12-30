@@ -3,6 +3,227 @@ import CryptoKit
 import CommonCrypto
 import Security
 
+/// Coordinated encrypted exchange through a chosen Files directory.
+/// Treat each change between review and save as a conflict, including deletion.
+struct SyncDocument {
+    let folder:URL
+    let revision:Data?
+
+    private static func readFile(_ url:URL) throws -> Data? {
+        do {
+            let values=try url.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey])
+            guard values.isSymbolicLink != true,values.isRegularFile == true,
+                  NSFileVersion.unresolvedConflictVersionsOfItem(at:url)?.isEmpty != false
+            else { throw BackupFile.invalid }
+            return try ImportFile.read(url,limit:BackupFile.limit)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        }
+    }
+
+    private static func coordinated<T>(_ folder:URL,write:Bool,operation:(URL)throws->T) throws -> T {
+        let scoped=folder.startAccessingSecurityScopedResource()
+        defer { if scoped {folder.stopAccessingSecurityScopedResource()} }
+        guard folder.isFileURL,try folder.resourceValues(forKeys:[.isDirectoryKey]).isDirectory==true else {
+            throw BackupFile.invalid
+        }
+        var result:Result<T,Error>?
+        var error:NSError?
+        let coordinator=NSFileCoordinator()
+        if write {
+            coordinator.coordinate(writingItemAt:folder,options:.forMerging,error:&error) { url in
+                result=Result { try operation(url.appendingPathComponent("Moth.mothsync")) }
+            }
+        } else {
+            coordinator.coordinate(readingItemAt:folder,options:[],error:&error) { url in
+                result=Result { try operation(url.appendingPathComponent("Moth.mothsync")) }
+            }
+        }
+        if let error {throw error}
+        guard let result else {throw BackupFile.invalid}
+        return try result.get()
+    }
+
+    static func load(_ folder:URL,password:String) throws -> (SyncDocument,BackupSnapshot?) {
+        let data=try coordinated(folder,write:false,operation:readFile)
+        let snapshot=try data.map {try BackupFile.open($0,password:password)}
+        guard snapshot?.keys.contains(where:{$0.secret != nil}) != true else {throw BackupFile.invalid}
+        return (SyncDocument(folder:folder,revision:data.map {Data(SHA256.hash(data:$0))}),snapshot)
+    }
+
+    private func check(_ url:URL) throws {
+        let current=try Self.readFile(url).map {Data(SHA256.hash(data:$0))}
+        guard current==revision else {throw CocoaError(.fileWriteFileExists)}
+    }
+
+    // Reject known conflicts before touching local records. Save checks
+    // again under write coordination in case a peer changed the file later.
+    func preflight() throws {
+        try Self.coordinated(folder,write:false,operation:check)
+    }
+
+    static func current(_ folder:URL) throws -> SyncDocument {
+        let data=try coordinated(folder,write:false,operation:readFile)
+        return SyncDocument(folder:folder,revision:data.map {Data(SHA256.hash(data:$0))})
+    }
+
+    @discardableResult func save(_ snapshot:BackupSnapshot,password:String) throws -> Data {
+        guard snapshot.keys.allSatisfy({$0.secret == nil}) else {throw BackupFile.invalid}
+        let data=try BackupFile.seal(snapshot,password:password)
+        try writeEncrypted(data)
+        return data
+    }
+
+    fileprivate func writeEncrypted(_ data:Data) throws {
+        try Self.coordinated(folder,write:true) { url in
+            try check(url)
+            try Task.checkCancellation()
+            try data.write(to:url,options:revision == nil ? .withoutOverwriting : .atomic)
+        }
+    }
+}
+
+
+// Reconcile portable records by identity against the last successful exchange.
+// A local deletion hides that record here without deleting another device's copy.
+struct SyncPlan {
+    struct Conflict: Error {}
+    let incoming:BackupSnapshot
+    let outgoing:BackupSnapshot
+    let upload:Bool
+
+    private static func combine<T:Identifiable & Equatable>(_ old:[T],_ local:[T],_ remote:[T]) throws -> ([T],[T]) where T.ID==UUID {
+        let base=Dictionary(uniqueKeysWithValues:old.map { ($0.id,$0) })
+        let cloud=Dictionary(uniqueKeysWithValues:remote.map { ($0.id,$0) })
+        let here=Dictionary(uniqueKeysWithValues:local.map { ($0.id,$0) })
+        guard base.keys.allSatisfy({ cloud[$0] != nil }) else {throw Conflict()}
+        var device=[T](), published=remote
+        var indices=Dictionary(uniqueKeysWithValues:remote.enumerated().map { ($0.element.id,$0.offset) })
+        for item in local {
+            guard let index=indices.removeValue(forKey:item.id) else {
+                device.append(item);published.append(item);continue
+            }
+            let other=remote[index]
+            if item != other && item != base[item.id] && other != base[item.id] {throw Conflict()}
+            let result=item == base[item.id] ? other : item
+            device.append(result)
+            published[index]=result
+        }
+        for item in remote where here[item.id] == nil {
+            if let previous=base[item.id] {
+                if previous != item {throw Conflict()}
+            } else { device.append(item) }
+        }
+        return (device,published)
+    }
+
+    init(base:BackupSnapshot,local:BackupSnapshot,remote:BackupSnapshot) throws {
+        for copy in [base,local,remote] {
+            try copy.validate()
+            guard copy.keys.allSatisfy({$0.secret == nil}) else {throw BackupFile.invalid}
+        }
+        // Convert device-specific references before comparing records.
+        var cloud=remote
+        var keyMap=[UUID:UUID]()
+        for key in remote.keys {
+            let matches=local.keys.filter { $0.fingerprint==key.fingerprint && $0.protection==key.protection }
+            keyMap[key.id]=(matches.first(where:{$0.id==key.id}) ?? matches.first)?.id
+        }
+        guard remote.missingKeys(keyMap).isEmpty else {throw Conflict()}
+        var boardMap=[UUID:UUID]()
+        for index in cloud.keyboards.indices {
+            let board=cloud.keyboards[index]
+            if base.keyboards.contains(where:{$0.id==board.id}) ||
+                local.keyboards.contains(where:{$0.id==board.id}) {continue}
+            // An additive exchange may keep a peer's UUID for the same
+            // keyboard. Match the baseline even if we edited our copy since.
+            let candidates=base.keyboards.filter { item in
+                item.name.lowercased()==board.name.lowercased() &&
+                    !remote.keyboards.contains(where:{$0.id==item.id})
+            }
+            guard candidates.count<=1 else {throw Conflict()}
+            if let match=candidates.first ?? local.keyboards.first(where:{ item in
+                var other=board
+                other.id=item.id
+                return other==item
+            }) {
+                boardMap[board.id]=match.id
+                cloud.keyboards[index].id=match.id
+            }
+        }
+        guard Set(cloud.keyboards.map(\.id)).count==cloud.keyboards.count else {throw Conflict()}
+        for i in cloud.hosts.indices {
+            var host=cloud.hosts[i]
+            if let id=host.boardID {host.boardID=boardMap[id] ?? id}
+            host.address.identityID=host.address.identityID.flatMap {keyMap[$0]}
+            host.address.hops=host.address.hops.map { hop in
+                var h=hop; h.identityID=h.identityID.flatMap {keyMap[$0]}; return h
+            }
+            cloud.hosts[i]=host
+        }
+        // A manual merge can retain the peer's IDs for identical servers
+        // and layouts. Reconcile only unambiguous baseline destinations.
+        let peerIDs=Set(cloud.hosts.map(\.id))
+        let reserved=Set(base.hosts.map(\.id)).union(local.hosts.map(\.id))
+        // Match the full saved destination, including trust, credentials,
+        // label and startup command. Presentation edits may have propagated
+        // since setup. Never guess between multiple copies of a destination.
+        let originals=Dictionary(grouping:base.hosts,by: \.address)
+        let peers=Dictionary(grouping:cloud.hosts,by: \.address)
+        var aliases=[UUID:UUID]()
+        for i in cloud.hosts.indices {
+            let item=cloud.hosts[i]
+            guard !reserved.contains(item.id),let matches=originals[item.address],matches.count==1,
+                  !peerIDs.contains(matches[0].id),peers[item.address]?.count==1 else {continue}
+            aliases[item.id]=matches[0].id
+            cloud.hosts[i].id=matches[0].id
+        }
+        let peerLayouts=Set((cloud.workspaces ?? []).map(\.id))
+        let knownLayouts=Set(((base.workspaces ?? [])+(local.workspaces ?? [])).map(\.id))
+        cloud.workspaces=cloud.workspaces?.map { layout in
+            var copy=SavedWorkspace(id:layout.id,name:layout.name,
+                hosts:layout.hosts.map { aliases[$0] ?? $0 },selection:layout.selection,
+                panes:layout.panes,share:layout.share,stacked:layout.stacked)
+            if !knownLayouts.contains(layout.id),let original=base.workspaces?.first(where:{$0.name==layout.name}),
+               !peerLayouts.contains(original.id) {
+                copy.id=original.id
+                if copy != original {copy.id=layout.id}
+            }
+            return copy
+        }
+        guard Set((cloud.workspaces ?? []).map(\.id)).count==(cloud.workspaces ?? []).count else {throw Conflict()}
+        var next=local, export=local
+        (next.keyboards,export.keyboards)=try Self.combine(base.keyboards,local.keyboards,cloud.keyboards)
+        (next.hosts,export.hosts)=try Self.combine(base.hosts,local.hosts,cloud.hosts)
+        let layouts=try Self.combine(base.workspaces ?? [],local.workspaces ?? [],cloud.workspaces ?? [])
+        next.workspaces=layouts.0
+        export.workspaces=layouts.1
+        // Never silently change trust, sign-in details or executable startup commands.
+        let known=Dictionary(uniqueKeysWithValues:local.hosts.map { ($0.id,$0) })
+        for host in next.hosts where known[host.id] != host {
+            if let previous=known[host.id] {
+                guard host.address.sameConnection(previous.address),
+                      host.address.initialCommand==previous.address.initialCommand else {throw Conflict()}
+            } else if !(host.address.initialCommand ?? "").isEmpty {throw Conflict()}
+        }
+        let folders=Set(local.folders).union(remote.folders).sorted()
+        next.folders=folders
+        export.folders=folders
+        for snapshot in [next,export] {
+            try snapshot.validate()
+            let ids=Set(snapshot.keyboards.map(\.id))
+            guard snapshot.hosts.allSatisfy({$0.boardID.map(ids.contains) ?? true}),
+                  Set(snapshot.keyboards.map{$0.name.lowercased()}).count==snapshot.keyboards.count,
+                  Set((snapshot.workspaces ?? []).map{$0.name.lowercased()}).count==(snapshot.workspaces ?? []).count
+            else {throw Conflict()}
+        }
+        incoming=next
+        outgoing=export
+        upload=cloud.hosts != export.hosts || cloud.keyboards != export.keyboards ||
+            (cloud.workspaces ?? []) != layouts.1 || Set(remote.folders) != Set(folders)
+    }
+}
+
 enum BackupFile {
     static let limit = 32 * 1024 * 1024
     static let invalid = CocoaError(.fileReadCorruptFile)
@@ -96,14 +317,15 @@ struct BackupKey:Codable,Identifiable {
 struct BackupSnapshot:Codable {
     let date:Date
     var hosts:[Host]
-    let folders:[String]
+    var folders:[String]
     let folded:[String]
-    let keyboards:[Board]
+    var keyboards:[Board]
     let active:UUID
     let preferences:BackupPreferences
     var keys:[BackupKey]
+    var workspaces:[SavedWorkspace]?
 
-    @MainActor init(library:Library, boards:Boards, keys:[BackupKey], defaults:UserDefaults = .standard) throws {
+    @MainActor init(library:Library, boards:Boards, keys:[BackupKey], defaults:UserDefaults = .standard, layouts:WorkspaceStore?=nil) throws {
         guard library.loaded else { throw BackupFile.invalid }
         date = Date()
         hosts = library.hosts.map { item in
@@ -117,6 +339,9 @@ struct BackupSnapshot:Codable {
         active = boards.active
         preferences = BackupPreferences(defaults)
         self.keys = keys
+        let ids=Set(hosts.map(\.id))
+        // A layout with a deleted server cannot be opened on another device.
+        workspaces=try layouts?.verifiedItems().filter { $0.hosts.allSatisfy(ids.contains) }
     }
 
     private static let maxHosts = 5000, maxFolders = 5000, maxBoards = 256, maxKeys = 256
@@ -138,6 +363,11 @@ struct BackupSnapshot:Codable {
               hosts.allSatisfy({ $0.address.routeValid && $0.address.initialCommandValid &&
                 $0.connections == nil && $0.lastUsed == nil && (0...2).contains($0.badge?.variant ?? 0) })
         else { throw BackupFile.invalid }
+        if let workspaces {
+            let ids=Set(hosts.map(\.id))
+            guard workspaces.count<=32,Set(workspaces.map(\.id)).count==workspaces.count,
+                  workspaces.allSatisfy({$0.valid && $0.hosts.allSatisfy(ids.contains)}) else {throw BackupFile.invalid}
+        }
         for board in keyboards {
             let macros = board.macros ?? []
             guard macros.allSatisfy(\.valid), Set(macros.map(\.id)).count == macros.count else { throw BackupFile.invalid }
@@ -153,8 +383,45 @@ struct BackupSnapshot:Codable {
         }
     }
 
-    @MainActor func merge(library:Library, boards:Boards, keyIDs:[UUID:UUID], applyPreferences:Bool,
-                          defaults:UserDefaults = .standard) throws {
+    struct Additions {
+        let hosts:[Host]
+        let keyboards:[Board]
+        let folders:[String]
+        let active:UUID?
+        let workspaces:[SavedWorkspace]
+    }
+
+    private func layoutAdditions(_ existing:[SavedWorkspace],mapped:[UUID:UUID]) throws -> [SavedWorkspace] {
+        var all=existing
+        for item in workspaces ?? [] {
+            let references=try item.hosts.map { id in
+                guard let resolved=mapped[id] else {throw BackupFile.invalid}
+                return resolved
+            }
+            func same(_ other:SavedWorkspace)->Bool {
+                other.hosts==references && other.selection==item.selection &&
+                    other.panes==item.panes && other.share==item.share && other.stacked==item.stacked
+            }
+            if all.contains(where:{$0.id==item.id && same($0)}) {continue}
+            var name=item.name
+            var index=1
+            while let collision=all.first(where:{$0.name.localizedCaseInsensitiveCompare(name) == .orderedSame}) {
+                if same(collision) {break}
+                index+=1
+                let suffix=" (\(index))"
+                name=String(item.name.prefix(64-suffix.count))
+                while !name.isEmpty,name.utf8.count+suffix.utf8.count>256 {name.removeLast()}
+                name+=suffix
+            }
+            if all.contains(where:{$0.name.localizedCaseInsensitiveCompare(name) == .orderedSame}) {continue}
+            guard all.count<32 else {throw CocoaError(.fileReadTooLarge)}
+            let id=all.contains(where:{$0.id==item.id}) ? UUID() : item.id
+            all.append(SavedWorkspace(id:id,name:name,hosts:references,selection:item.selection,panes:item.panes,share:item.share,stacked:item.stacked))
+        }
+        return Array(all.dropFirst(existing.count))
+    }
+
+    @MainActor func additions(library:Library,boards:Boards,keyIDs:[UUID:UUID],layouts:WorkspaceStore?=nil) throws -> Additions {
         try validate()
         var mapped = [UUID:UUID]()
         var all = boards.items
@@ -191,6 +458,7 @@ struct BackupSnapshot:Codable {
         }
         var existing = Dictionary(uniqueKeysWithValues:library.hosts.map { ($0.id,comparable($0)) })
         var ids = Set(existing.keys)
+        var hostIDs=[UUID:UUID]()
         var candidates = [Host]()
         for var host in hosts {
             host.boardID = host.boardID.flatMap { mapped[$0] }
@@ -202,20 +470,25 @@ struct BackupSnapshot:Codable {
             }
             if existing[host.id] == comparable(host) {
                 existing.removeValue(forKey:host.id)
+                hostIDs[host.id]=host.id
             } else {
                 candidates.append(host)
             }
         }
-        var matches = [Host:Int]()
-        for profile in existing.values { matches[profile,default:0] += 1 }
-        var incoming = [Host]()
+        var matches=[Host:[UUID]]()
+        for item in library.hosts.reversed() {
+            if let profile=existing[item.id] { matches[profile,default:[]].append(item.id) }
+        }
+        var incoming=[Host]()
         for var host in candidates {
-            let profile = comparable(host)
-            if let count = matches[profile], count > 0 {
-                matches[profile] = count - 1
+            let profile=comparable(host)
+            let source=host.id
+            if let id=matches[profile]?.popLast() {
+                hostIDs[source]=id
                 continue
             }
-            if ids.contains(host.id) { host.id = UUID() }
+            if ids.contains(host.id) { host.id=UUID() }
+            hostIDs[source]=host.id
             ids.insert(host.id)
             incoming.append(host)
         }
@@ -226,13 +499,28 @@ struct BackupSnapshot:Codable {
         groups.remove("")
         guard ids.count <= Self.maxHosts, groups.count <= Self.maxFolders,
               all.count <= Self.maxBoards else { throw CocoaError(.fileReadTooLarge) }
-        guard library.mergeBackup(hosts:incoming,folders:folders,folded:folded) else { throw CocoaError(.fileWriteUnknown) }
-        boards.mergeBackup(added,activate:applyPreferences ? mapped[active] : nil)
+        let known=Set(library.groups)
+        let addedLayouts=try layoutAdditions(layouts?.verifiedItems() ?? [],mapped:hostIDs)
+        return Additions(hosts:incoming,keyboards:added,folders:groups.subtracting(known).sorted(),
+                         active:mapped[active],workspaces:addedLayouts)
+    }
+
+    struct WorkspaceWriteFailure:Error {}
+
+    @MainActor func merge(library:Library, boards:Boards, keyIDs:[UUID:UUID], applyPreferences:Bool,
+                          defaults:UserDefaults = .standard,layouts:WorkspaceStore?=nil) throws {
+        let plan=try additions(library:library,boards:boards,keyIDs:keyIDs,layouts:layouts)
+        guard plan.workspaces.isEmpty || layouts != nil else {throw BackupFile.invalid}
+        guard library.mergeBackup(hosts:plan.hosts,folders:folders,folded:folded) else { throw CocoaError(.fileWriteUnknown) }
+        boards.mergeBackup(plan.keyboards,activate:applyPreferences ? plan.active : nil)
         if applyPreferences { preferences.apply(defaults) }
+        // Hosts now reference the imported keys. A subsequent layout write
+        // failure must leave those keys available for a safe retry.
+        do {try layouts?.appendRestored(plan.workspaces)} catch {throw WorkspaceWriteFailure()}
     }
 }
 
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -253,7 +541,7 @@ private extension BackupSnapshot {
     }
 
     // Roll back only identities added by this import if a later key or the library write fails.
-    @MainActor func restore(library:Library,boards:Boards,includeKeys:Bool,passwords:[UUID:String],settings:Bool) async throws {
+    @MainActor func restore(library:Library,boards:Boards,includeKeys:Bool,passwords:[UUID:String],settings:Bool,layouts:WorkspaceStore?=nil) async throws {
         try Task.checkCancellation()
         let identities = try Vault.list()
         var ids = matches(identities)
@@ -274,8 +562,9 @@ private extension BackupSnapshot {
                 }
             }
             try Task.checkCancellation()
-            try merge(library:library,boards:boards,keyIDs:ids,applyPreferences:settings)
-        } catch {
+            try merge(library:library,boards:boards,keyIDs:ids,applyPreferences:settings,layouts:layouts)
+        } catch let failure as WorkspaceWriteFailure { throw failure }
+        catch {
             var clean = true
             for item in added where !Vault.delete(item.id) { clean = false }
             if !clean { throw Vault.Failure.storage }
@@ -351,7 +640,151 @@ extension BackupSnapshot {
 }
 #endif
 
+@MainActor final class AutomaticExchange:ObservableObject {
+    static let shared=AutomaticExchange()
+    @Published private(set) var enabled=false
+    @Published private(set) var paused=false
+    @Published private(set) var lastCheck:Date?
+    @Published private(set) var running=false
+    private var worker:Task<Void,Never>?
+    private var revision:Data?
+    private var previous:BackupSnapshot?
+    private var active=false
+
+    private struct Access:Codable {
+        var bookmark:Data
+        var password:String
+    }
+    private var file:URL { URL.applicationSupportDirectory.appendingPathComponent("exchange-base.enc") }
+    private var query:[String:Any] {
+        [kSecClass as String:kSecClassGenericPassword,
+         kSecAttrService as String:"MothSSH.automatic.v1",
+         kSecAttrAccount as String:"folder", kSecAttrSynchronizable as String:false]
+    }
+    private func access() throws -> Access? {
+        var q=query
+        q[kSecReturnData as String]=true
+        var result:CFTypeRef?
+        let status=SecItemCopyMatching(q as CFDictionary,&result)
+        if status==errSecItemNotFound {return nil}
+        guard status==errSecSuccess,let data=result as? Data else {throw BackupFile.invalid}
+        return try JSONDecoder().decode(Access.self,from:data)
+    }
+
+    func enable(_ folder:URL,password:String,baseline:Data) throws {
+        guard !enabled,!running else {throw SyncPlan.Conflict()}
+        let scoped=folder.startAccessingSecurityScopedResource()
+        defer { if scoped {folder.stopAccessingSecurityScopedResource()} }
+        let bookmark=try folder.bookmarkData(options:.minimalBookmark,includingResourceValuesForKeys:nil,relativeTo:nil)
+        let data=try JSONEncoder().encode(Access(bookmark:bookmark,password:password))
+        var q=query
+        q[kSecAttrAccessible as String]=kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        q[kSecValueData as String]=data
+        guard try access()==nil else {throw SyncPlan.Conflict()}
+        try store(baseline)
+        guard SecItemAdd(q as CFDictionary,nil)==errSecSuccess else {
+            try? FileManager.default.removeItem(at:file)
+            throw Vault.Failure.storage
+        }
+        enabled=true; paused=false;lastCheck=Date()
+    }
+    private func store(_ data:Data) throws {
+        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try data.write(to:file,options:[.atomic,.completeFileProtection])
+        var values=URLResourceValues()
+        values.isExcludedFromBackup=true
+        var location=file
+        try location.setResourceValues(values)
+    }
+    func stop() throws {
+        guard !running else {throw SyncPlan.Conflict()}
+        let code=SecItemDelete(query as CFDictionary)
+        guard code==errSecSuccess || code==errSecItemNotFound else {throw Vault.Failure.storage}
+        enabled=false;paused=false;revision=nil;previous=nil;lastCheck=nil
+        if FileManager.default.fileExists(atPath:file.path) {try FileManager.default.removeItem(at:file)}
+    }
+
+    func scene(_ foreground:Bool,library:Library,boards:Boards,layouts:WorkspaceStore) {
+        active=foreground
+        worker?.cancel()
+        worker=nil
+        if !active {previous=nil;revision=nil;return}
+        worker=Task {
+            do {enabled=try access() != nil} catch {paused=true}
+            while !Task.isCancelled {
+                if enabled && !paused && !running && library.loaded {
+                    running=true
+                    do {
+                        try await reconcile(library,boards,layouts)
+                        lastCheck=Date()
+                    } catch {
+                        if !Task.isCancelled {paused=true}
+                    }
+                    running=false
+                }
+                do {try await Task.sleep(for:.seconds(30))} catch {return}
+            }
+        }
+    }
+    func retry(library:Library,boards:Boards,layouts:WorkspaceStore) {
+        paused=false
+        scene(active,library:library,boards:boards,layouts:layouts)
+    }
+
+    private func reconcile(_ library:Library,_ boards:Boards,_ layouts:WorkspaceStore) async throws {
+        guard let access=try access() else {throw BackupFile.invalid}
+        let baseline=file
+        var stale=false
+        let folder=try URL(resolvingBookmarkData:access.bookmark,options:.withoutUI,relativeTo:nil,bookmarkDataIsStale:&stale)
+        guard !stale else {throw BackupFile.invalid}
+        let doc=try await Task.detached(priority:.utility) {try SyncDocument.current(folder)}.value
+        try Task.checkCancellation()
+        guard doc.revision != nil else {throw SyncPlan.Conflict()}
+        let local=try BackupSnapshot.portable(library,boards,layouts)
+        if revision==doc.revision,let previous,previous.sameRecords(local) {return}
+        let io=Task.detached(priority:.utility) { () throws -> (SyncPlan,Data,Data,SyncDocument) in
+            let old=try BackupFile.open(ImportFile.read(baseline,limit:BackupFile.limit),password:access.password)
+            let (latest,value)=try SyncDocument.load(folder,password:access.password)
+            guard let value,let fingerprint=latest.revision else {throw SyncPlan.Conflict()}
+            let plan=try SyncPlan(base:old,local:local,remote:value)
+            try Task.checkCancellation()
+            let encrypted=try BackupFile.seal(plan.outgoing,password:access.password)
+            return (plan,encrypted,plan.upload ? Data(SHA256.hash(data:encrypted)) : fingerprint,latest)
+        }
+        let (plan,data,hash,latest)=try await withTaskCancellationHandler {try await io.value} onCancel:{io.cancel()}
+        try Task.checkCancellation()
+        guard active,enabled,try local.sameRecords(.portable(library,boards,layouts)) else {return}
+        let commit=Task.detached(priority:.utility) {
+            try Task.checkCancellation()
+            if plan.upload {try latest.writeEncrypted(data)} else {try latest.preflight()}
+        }
+        try await withTaskCancellationHandler {try await commit.value} onCancel:{commit.cancel()}
+        try Task.checkCancellation()
+        guard active,enabled,try local.sameRecords(.portable(library,boards,layouts)) else {return}
+        try boards.syncRecords(plan.incoming.keyboards)
+        try library.syncRecords(plan.incoming.hosts,folders:plan.incoming.folders)
+        try layouts.syncRecords(plan.incoming.workspaces ?? [])
+        try store(data)
+        revision=hash;previous=plan.incoming
+    }
+}
+
+private extension BackupSnapshot {
+    @MainActor static func portable(_ library:Library,_ boards:Boards,_ layouts:WorkspaceStore) throws -> Self {
+        let keys=try Vault.list().map {BackupKey(id:$0.id,name:$0.name,fingerprint:$0.fingerprint,protection:$0.mode.rawValue)}
+        return try Self(library:library,boards:boards,keys:keys,layouts:layouts)
+    }
+    func sameRecords(_ other:Self)->Bool {
+        hosts==other.hosts && keyboards==other.keyboards && workspaces==other.workspaces &&
+        Set(folders)==Set(other.folders) && keys.count==other.keys.count &&
+        zip(keys,other.keys).allSatisfy { $0.id==$1.id && $0.fingerprint==$1.fingerprint && $0.protection==$1.protection }
+    }
+}
+
 struct BackupPanel:View {
+    @ObservedObject private var automatic=AutomaticExchange.shared
+    @State private var remember=false
+    @EnvironmentObject private var layouts:WorkspaceStore
     @EnvironmentObject private var library:Library
     @EnvironmentObject private var boards:Boards
     @Environment(\.dismiss) private var dismiss
@@ -360,6 +793,10 @@ struct BackupPanel:View {
     @State private var repeated = ""
     @State private var includeKeys = false
     @State private var settings = false
+    private enum ImportMode { case backup, syncFolder }
+    @State private var importMode = ImportMode.backup
+    @State private var sync:SyncDocument?
+    @State private var incoming:BackupSnapshot.Additions?
     @State private var choosing = false
     @State private var exporting = false
     @State private var file:KeyFile?
@@ -395,16 +832,35 @@ struct BackupPanel:View {
             }
             .disabled(busy)
             .overlay { if busy { ProgressView().padding().background(.regularMaterial,in:RoundedRectangle(cornerRadius:14)) } }
-            .fileImporter(isPresented:$choosing,allowedContentTypes:[.data]) { result in
+            .fileImporter(isPresented:$choosing,allowedContentTypes:importMode == .backup ? [.data] : [.folder]) { result in
                 switch result {
                 case .failure(let error): message = error.localizedDescription
-                case .success(let url):
+                case .success(let url) where importMode == .backup:
                     clear()
                     run {
                         let data = try await Task.detached { try ImportFile.read(url,limit:BackupFile.limit) }.value
                         try Task.checkCancellation()
                         guard data.count <= BackupFile.limit else { throw CocoaError(.fileReadTooLarge) }
                         encrypted = data
+                    }
+                case .success(let folder):
+                    run {
+                        let pass=password
+                        let (document,remote)=try await Task.detached {
+                            try SyncDocument.load(folder,password:pass)
+                        }.value
+                        try Task.checkCancellation()
+                        if let remote {
+                            matches=remote.matches(try Vault.list())
+                            includeKeys=false
+                            incoming=try remote.additions(library:library,boards:boards,keyIDs:matches,layouts:layouts)
+                            sync=document
+                            review=remote
+                        } else {
+                            try await writeSync(document)
+                            clear()
+                            dismiss()
+                        }
                     }
                 }
             }
@@ -427,7 +883,7 @@ struct BackupPanel:View {
     private func clear() {
         password = ""; repeated = ""; keyPasswords = [:]
         includeKeys = false; settings = false
-        encrypted = nil; review = nil; matches = [:]
+        encrypted = nil; review = nil; matches = [:]; sync=nil; incoming=nil
     }
 
     private func run(_ operation:@escaping @MainActor () async throws -> Void) {
@@ -436,9 +892,15 @@ struct BackupPanel:View {
             defer { job = nil }
             do { try await operation() }
             catch is CancellationError { }
-            catch Vault.Failure.unavailable { message = String(localized:"Biometrics unavailable. Choose another protection method.") }
+            catch is BackupSnapshot.WorkspaceWriteFailure { message=String(localized:"Could not update restored tabs") }
+            catch Vault.Failure.unavailable {
+                message = review == nil
+                    ? String(localized:"Biometric authentication is unavailable on this device.")
+                    : String(localized:"To restore without keys, turn off Include private keys. To restore protected keys, set up biometrics on this device first.")
+            }
             catch Vault.Failure.invalid { message = String(localized:"Check the key format and passphrase.") }
             catch Vault.Failure.storage { message = String(localized:"Unlock this device to access Keychain.") }
+            catch let error as CocoaError where error.code == .fileWriteFileExists { message=error.localizedDescription }
             catch let error as CocoaError where error.code == .fileWriteUnknown {
                 message = String(localized:"Could not save changes on this device.")
             }
@@ -449,7 +911,26 @@ struct BackupPanel:View {
 
     @ViewBuilder private var create:some View {
         Section {
-            Button("Restore backup",systemImage:"square.and.arrow.down") { choosing = true }
+            if automatic.enabled || automatic.paused {
+                if automatic.paused {
+                    Label("Sync paused. Check the folder, keys and conflicting changes.",systemImage:"exclamationmark.icloud")
+                    Button("Retry sync") { automatic.retry(library:library,boards:boards,layouts:layouts) }
+                } else if let date=automatic.lastCheck {
+                    LabeledContent("Last checked") { Text(date,style:.relative) }
+                }
+                Button("Stop automatic sync",role:.destructive) {
+                    do {try automatic.stop()} catch {message=error.localizedDescription}
+                }.disabled(automatic.running)
+            } else {
+                Toggle("Automatic",isOn:$remember).disabled(includeKeys)
+            }
+        } header:{ Text(verbatim:"iCloud Drive") } footer:{
+            if automatic.enabled || remember {
+                Text("Sync servers, keyboards and workspaces while Moth is open. The passphrase stays in this device’s Keychain. Private keys and deletions stay local.")
+            }
+        }
+        Section {
+            Button("Restore backup",systemImage:"square.and.arrow.down") { importMode = .backup; choosing = true }
         }
         Section("Create backup") {
             LabeledContent("Saved servers",value:String(library.hosts.count))
@@ -462,12 +943,25 @@ struct BackupPanel:View {
         Section {
             SecureField("Passphrase",text:$password).textContentType(.newPassword)
             SecureField("Confirm passphrase",text:$repeated).textContentType(.newPassword)
+            Button { importMode = .syncFolder; choosing = true } label:{
+                Label { Text(verbatim:"iCloud Drive ↕ Moth.mothsync") } icon:{Image(systemName:"arrow.triangle.2.circlepath.icloud")}
+            }.disabled(!validPassword || !library.loaded || includeKeys || automatic.enabled || automatic.paused)
             Button("Create backup",systemImage:"lock.doc") { run { try await exportBackup() } }
                 .disabled(!validPassword || !library.loaded)
         } footer: {
             if !repeated.isEmpty && password != repeated { Text("Passphrases differ.") }
             else { Text("At least 12 characters") }
         }
+    }
+
+    private func writeSync(_ document:SyncDocument) async throws {
+        let records=try Vault.list().map {BackupKey(id:$0.id,name:$0.name,fingerprint:$0.fingerprint,protection:$0.mode.rawValue)}
+        let snapshot=try BackupSnapshot(library:library,boards:boards,keys:records,layouts:layouts)
+        let pass=password
+        let save=Task.detached {try document.save(snapshot,password:pass)}
+        let encrypted=try await withTaskCancellationHandler {try await save.value} onCancel:{save.cancel()}
+        try Task.checkCancellation()
+        if remember {try automatic.enable(document.folder,password:pass,baseline:encrypted)}
     }
 
     private func exportBackup() async throws {
@@ -482,7 +976,7 @@ struct BackupPanel:View {
             records.append(key)
         }
         try Task.checkCancellation()
-        let snapshot = try BackupSnapshot(library:library,boards:boards,keys:records)
+        let snapshot = try BackupSnapshot(library:library,boards:boards,keys:records,layouts:layouts)
         let pass = password
         let data = try await Task.detached(priority:.userInitiated) { try BackupFile.seal(snapshot,password:pass) }.value
         try Task.checkCancellation()
@@ -513,8 +1007,42 @@ struct BackupPanel:View {
 
     @ViewBuilder private func preview(_ snapshot:BackupSnapshot) -> some View {
         let available = snapshot.keys.filter { $0.secret != nil && matches[$0.id] == nil }
+        let needsBiometry = includeKeys && available.contains { $0.protection == KeyProtection.biometric.rawValue }
+            && !KeyProtection.biometry.available
         let locked = available.filter { $0.protection == KeyProtection.passphrase.rawValue }
         let missing = snapshot.missingKeys(includeKeys ? matches.merging(Dictionary(uniqueKeysWithValues:available.map { ($0.id,$0.id) })) { a,_ in a } : matches)
+        if let incoming,let sync {
+            Section {
+                Text(verbatim:sync.folder.lastPathComponent+" / Moth.mothsync").font(.caption.monospaced())
+                DisclosureGroup {
+                    ForEach(incoming.hosts) { host in
+                        VStack(alignment:.leading) {
+                            Text(verbatim:host.address.title)
+                            Text(verbatim:host.address.target.title).foregroundStyle(.secondary)
+                            if let command=host.address.initialCommand,!command.isEmpty {
+                                LabeledContent("Initial command",value:command).font(.caption.monospaced())
+                            }
+                        }
+                    }
+                    ForEach(incoming.folders,id:\.self) { name in
+                        Label { Text(verbatim:name) } icon:{Image(systemName:"folder")}
+                    }
+                    ForEach(incoming.workspaces) { layout in
+                        Label { Text(verbatim:layout.name) } icon:{Image(systemName:"rectangle.split.2x1")}
+                    }
+                    ForEach(incoming.keyboards) { board in
+                        Label { Text(verbatim:board.name) } icon:{Image(systemName:"keyboard")}
+                    }
+                } label:{
+                    VStack(alignment:.leading) {
+                        LabeledContent("Saved servers",value:"+\(incoming.hosts.count)")
+                        LabeledContent("Folder",value:"+\(incoming.folders.count)")
+                        LabeledContent("Workspace",value:"+\(incoming.workspaces.count)")
+                        LabeledContent("Keyboards",value:"+\(incoming.keyboards.count)")
+                    }.monospacedDigit()
+                }
+            } header:{ Label("Import",systemImage:"icloud.and.arrow.down") }
+        }
         Section {
             Text(snapshot.date.formatted(date:.long,time:.shortened))
             DisclosureGroup {
@@ -535,11 +1063,29 @@ struct BackupPanel:View {
                     ForEach(board.macros ?? []) { macro in LabeledContent(macro.name,value:macro.text).font(.caption.monospaced()) }
                 }
             } label: { LabeledContent("Keyboards",value:String(snapshot.keyboards.count)) }
+            if let workspaces=snapshot.workspaces,!workspaces.isEmpty {
+                DisclosureGroup {
+                    ForEach(workspaces) { layout in
+                        VStack(alignment:.leading) {
+                            Text(verbatim:layout.name)
+                            ForEach(layout.hosts.indices,id:\.self) { index in
+                                if let host=snapshot.hosts.first(where:{$0.id==layout.hosts[index]}) {
+                                    Text(verbatim:"\(index+1) · "+host.address.title).font(.caption)
+                                }
+                            }
+                        }
+                    }
+                } label:{ LabeledContent("Workspace",value:String(workspaces.count)) }
+            }
             Toggle("Appearance & input",isOn:$settings)
         } footer: { Text("Existing servers and keyboards are kept.") }
         if !available.isEmpty {
             Section("SSH keys") {
                 Toggle("Include private keys",isOn:$includeKeys)
+                if needsBiometry {
+                    Text("To restore without keys, turn off Include private keys. To restore protected keys, set up biometrics on this device first.")
+                        .foregroundStyle(.orange)
+                }
                 if includeKeys {
                     ForEach(available) { key in
                         VStack(alignment:.leading) {
@@ -562,13 +1108,30 @@ struct BackupPanel:View {
             }
         }
         Section {
-            Button("Restore backup",systemImage:"square.and.arrow.down") {
+            if let sync {
+                Button {
+                    run {
+                        try await Task.detached {try sync.preflight()}.value
+                        try Task.checkCancellation()
+                        guard snapshot.matches(try Vault.list())==matches else {throw BackupFile.invalid}
+                        try await snapshot.restore(library:library,boards:boards,includeKeys:false,passwords:[:],settings:settings,layouts:layouts)
+                        try Task.checkCancellation()
+                        try await writeSync(sync)
+                        clear()
+                        dismiss()
+                    }
+                } label:{
+                    Label { Text(verbatim:"iCloud Drive ↕ "+sync.folder.lastPathComponent) } icon:{Image(systemName:"arrow.triangle.2.circlepath.icloud")}
+                }.disabled(!library.loaded || !missing.isEmpty)
+            } else {
+                Button("Restore backup",systemImage:"square.and.arrow.down") {
                 run {
-                    try await snapshot.restore(library:library,boards:boards,includeKeys:includeKeys,passwords:keyPasswords,settings:settings)
+                    try await snapshot.restore(library:library,boards:boards,includeKeys:includeKeys,passwords:keyPasswords,settings:settings,layouts:layouts)
                     clear()
                     dismiss()
                 }
-            }.disabled(!library.loaded || (includeKeys && locked.contains { keyPasswords[$0.id,default:""].isEmpty }))
+            }.disabled(!library.loaded || needsBiometry || (includeKeys && locked.contains { keyPasswords[$0.id,default:""].isEmpty }))
+            }
         }
     }
 }

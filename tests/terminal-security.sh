@@ -9,7 +9,7 @@ suite="$stage/Tests/SwiftTermTests"
 mkdir -p "$suite"
 cp "$src/Package.swift" "$stage/"
 cp -R "$src/Sources" "$stage/"
-for test in TerminalTestHarness TerminalPrivacyTests HistoryTests MothSearchTests MothAlternateHistoryTests DecrqssLimitTests ImageAndKittySecurityTests ReflowNarrowerBoundsTests UntrustedInputLimitsTests; do
+for test in TerminalTestHarness TerminalPrivacyTests SelectionTests HistoryTests MothSearchTests MothAlternateHistoryTests DecrqssLimitTests ImageAndKittySecurityTests ReflowNarrowerBoundsTests UntrustedInputLimitsTests; do
     cp "$src/Tests/SwiftTermTests/$test.swift" "$suite/"
 done
 cp tests/TerminalViewSecurityTests.swift "$suite/"

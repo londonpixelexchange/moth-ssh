@@ -65,7 +65,50 @@ import CryptoKit
         print("Temporary grants, verified routes and concurrent notification revocation passed")
     }
 
+    private static func serverSamples() {
+        let text = """
+        cpu 10 0 1 100 3 0 0 0 5 0
+        MemTotal: 1024 kB
+        MemAvailable: 100 kB
+        123.00 200.5
+        Filesystem 1024-blocks Used Available Capacity Mounted on
+        /dev/root 1000 125 875 13% /
+        """
+        func sample(_ text:String) -> ServerSample? {
+            ServerSample(RemoteCommandResult(stdout:text,stderr:"",exitStatus:0))
+        }
+        let darwin="Darwin\n16777216\n3600\n16384 32\n25.00%\nFilesystem\n/dev/disk 1000 25 400 4% /\n"
+        let mac=sample(darwin)!
+        precondition(mac.sampledCPU==0.75 && mac.used==614400 && mac.available==524288)
+        for invalid in ["nan%","-1%","101%","30"] {
+            precondition(sample(darwin.replacingOccurrences(of:"25.00%",with:invalid))==nil)
+        }
+        precondition(sample(darwin.replacingOccurrences(of:"16384",with:"9223372036854775807"))==nil)
+        precondition(sample(darwin.replacingOccurrences(of:"400 ",with:"1001 "))==nil)
+        let first = sample(text)!
+        let next = sample(text.replacingOccurrences(of:"10 0 1 100",with:"20 0 1 130")
+            .replacingOccurrences(of:"123.00",with:"128.00"))!
+        precondition(next.utilization(since:first) == 0.25 && first.utilization(since:next) == nil)
+        precondition(first.memory == 1048576 && first.available == 102400 && first.used == 128000)
+        for invalid in ["",text+" extra",text.replacingOccurrences(of:"123.00",with:"nan"),
+            text.replacingOccurrences(of:"1024 kB",with:"9223372036854775807 kB"),
+            text.replacingOccurrences(of:"cpu 10",with:"cpu 18446744073709551615")] {
+            precondition(sample(invalid) == nil)
+        }
+        print("Server CPU deltas, resource counters, resets and hostile output bounds passed")
+    }
+
     @MainActor static func main() {
+        var profile = Host(address:Destination(host:"private.example",user:"user",label:"Build"))
+        let listing = SearchListing(profile)
+        precondition(listing.title == "Build" && !listing.token.contains("private.example"))
+        profile.address.label = ""
+        precondition(listing.token != SearchListing(profile).token)
+        precondition(listing.token != SearchListing(Host(address:Destination(label:"Build"))).token)
+        precondition(SessionText.canConfirm("dev@example.org · 22"))
+        precondition(!SessionText.canConfirm("dev@\u{202e}example.org · 22"))
+        precondition(!SessionText.canConfirm(String(repeating:"a",count:1025)))
+        serverSamples()
         checkPermissions()
         func bytes(_ value:String) -> ArraySlice<UInt8> { Array(("xx"+value).utf8).dropFirst(2) }
         precondition(SessionText.clean("title\u{202e}\n") == "title")
@@ -157,11 +200,27 @@ import CryptoKit
         precondition(clip.receive(bytes("type=wdata"),allowed:true).text == nil)
         precondition(otherClip.receive(bytes("type=wdata"),allowed:true).text == "hello")
         print("Concurrent clipboard transfers and notice IDs remain isolated")
+        var titles = ProgramStatus()
+        titles.receive("state=working:title=QnVpbGQ=")
+        precondition(titles.suggestedTitle == "Build")
+        titles.receive("state=working:id=b:progress=20")
+        precondition(titles.suggestedTitle == nil)
+        titles.receive("state=working:id=b:title=" + Data("a\u{202e}b".utf8).base64EncodedString())
+        precondition(titles.suggestedTitle == nil)
+        titles.prompt()
+        precondition(titles.suggestedTitle == nil)
         var progress = ProgramStatus()
         progress.receive("state=working:progress=54")
         precondition(progress.summary?.contains("54%") == true)
+        precondition(progress.percent == 54)
+        progress.receive("state=working:progress=101")
+        precondition(progress.percent == nil)
+        progress.receive("state=working:progress=0")
+        precondition(progress.percent == 0)
+        progress.receive("state=blocked:progress=100")
+        precondition(progress.percent == 100)
         progress.prompt()
-        precondition(progress.summary == nil)
+        precondition(progress.summary == nil && progress.percent == nil)
         print("Terminal titles, links, clipboard, notices and status passed")
     }
 }

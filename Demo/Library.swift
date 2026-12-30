@@ -1,7 +1,24 @@
 import SwiftUI
+import CoreSpotlight
 import UniformTypeIdentifiers
 
+private struct ServerSearchField: ViewModifier {
+    let enabled: Bool
+    @Binding var query: String
+    let prompt: Text?
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:prompt)
+        } else {
+            content
+        }
+    }
+}
+
 struct Hosts: View {
+    @EnvironmentObject private var index:ServerIndex
+    @EnvironmentObject private var sessions:SessionDirectory
     @EnvironmentObject var library: Library
     @EnvironmentObject var tabs: Tabs
     @Environment(\.dynamicTypeSize) var typeSize
@@ -14,6 +31,7 @@ struct Hosts: View {
     @State private var discovered: Host?
     @State private var importing = false
     @State private var history: Host?
+    @State private var filesHost:Host?
     @EnvironmentObject private var boards: Boards
     @State private var editingKeyboard = false
     @State private var backups = false
@@ -37,6 +55,14 @@ struct Hosts: View {
     let select: (Host) -> Void
 
     private var groups: [String] { library.groups }
+
+    @ViewBuilder private var emptyActions: some View {
+        Button { add() } label: {
+            Text("Add server").fontWeight(.semibold)
+                .foregroundStyle(Color(UIColor(rgb:KeyColour.accentInk(base:palette.background,accent:palette.accent))))
+        }.buttonStyle(.borderedProminent).tint(palette.tint).controlSize(.large)
+        Button("Import SSH config",systemImage:"square.and.arrow.down") { importing = true }
+    }
 
     private func editFolder(_ name:String? = nil) {
         originalFolder = name
@@ -220,6 +246,11 @@ struct Hosts: View {
                     if let showTabs { openTabs(showTabs) }
                     if !groups.isEmpty { filters }
                     if !library.issue.isEmpty { Text(library.issue).foregroundStyle(.orange) }
+                    if index.failed {
+                        Button { index.refresh(library.hosts,force:true) } label: {
+                            Label("Could not save changes on this device.",systemImage:"arrow.clockwise")
+                        }.foregroundStyle(.orange)
+                    }
                     let matches = filtered
                     let showEmpty = filter == "All" && query.isEmpty
                     if groups.isEmpty {
@@ -228,11 +259,14 @@ struct Hosts: View {
                         } description: {
                             Text("Save a connection with its own icon, folder and keyboard.")
                         } actions: {
-                            Button { add() } label: {
-                                Text("Add server").fontWeight(.semibold)
-                                    .foregroundStyle(Color(UIColor(rgb:KeyColour.accentInk(base:palette.background,accent:palette.accent))))
-                            }.buttonStyle(.borderedProminent).tint(palette.tint).controlSize(.large)
-                            Button("Import SSH config",systemImage:"square.and.arrow.down") { importing = true }
+                            if !typeSize.isAccessibilitySize {
+                                ViewThatFits(in:.horizontal) {
+                                    HStack(spacing:20) { emptyActions }.fixedSize()
+                                    VStack { emptyActions }
+                                }
+                            } else {
+                                emptyActions
+                            }
                         }.padding(.top,compactHeight || typeSize.isAccessibilitySize ? 0 : 20)
                     } else if matches.isEmpty && !(showEmpty && (folder == nil || groups.contains(folder ?? ""))) {
                         ContentUnavailableView {
@@ -259,10 +293,17 @@ struct Hosts: View {
             }
             .background(Color(uiColor:.systemGroupedBackground))
             .navigationTitle("Servers")
-            .searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:typeSize.isAccessibilitySize ? nil : Text("Server, user or folder"))
+            .navigationBarTitleDisplayMode(groups.isEmpty ? .inline : .automatic)
+            .onChange(of:library.hosts.isEmpty) {
+                if library.hosts.isEmpty { query = "" }
+            }
+            .modifier(ServerSearchField(enabled:!library.hosts.isEmpty,query:$query,
+                                        prompt:typeSize.isAccessibilitySize ? nil : Text("Server, user or folder")))
             .toolbar {
                 ToolbarItem(placement:.topBarLeading) {
                     Menu {
+                        NewTerminalWindow()
+                        Button("Workspace",systemImage:"rectangle.3.group") { sessions.managing = true }
                         Button("Appearance & input",systemImage:"paintpalette") { preferences = true }
                         Button("SSH keys",systemImage:"key") { managingKeys = true }
                         Button("Backup & restore",systemImage:"externaldrive") { backups = true }
@@ -330,6 +371,9 @@ struct Hosts: View {
                     query = ""
                 }
             }
+            #if os(iOS)
+            .sheet(item:$filesHost) { FilesSettings(host:$0) }
+            #endif
             .sheet(item:$history) { item in ServerHistory(host:item) }
             .sheet(item:$shortcut) { HomeShortcut(host:$0) }
             .sheet(item:$editing) { item in
@@ -429,6 +473,7 @@ struct Hosts: View {
         let stacked = (cards && !compactHeight) || typeSize.isAccessibilitySize
         let layout = stacked ? AnyLayout(VStackLayout(alignment:.leading,spacing:12)) : AnyLayout(HStackLayout(spacing:12))
         return ZStack(alignment:.topTrailing) {
+            VStack(alignment:.leading,spacing:0) {
             Button { open(item) } label: {
                 layout {
                     BadgeView(badge:badge,size:cards && !compactHeight ? 48 : 42)
@@ -448,6 +493,12 @@ struct Hosts: View {
                     }.frame(maxWidth:.infinity,alignment:.leading)
                 }.padding(.trailing,stacked ? 0 : actionWidth * 2).padding(14).contentShape(Rectangle())
             }.buttonStyle(.plain)
+            if tabs.connectionTab(for:item,includePending:true) != nil {
+                Button("Open in new tab",systemImage:"plus.rectangle.on.rectangle") { select(item) }
+                    .font(.subheadline.weight(.medium)).frame(minHeight:44)
+                    .padding(.horizontal,14).disabled(tabs.items.count>=6)
+            }
+            }
             HStack(spacing:0) {
                 Button { library.toggleFavourite(item.id) } label: {
                     Image(systemName:item.favourite ? "star.fill" : "star")
@@ -474,6 +525,17 @@ struct Hosts: View {
         Button("Open in new tab",systemImage:"plus.rectangle.on.rectangle") {
             select(item)
         }.disabled(tabs.items.count >= 6)
+        #if os(iOS)
+        if item.address.mode == .ssh {Button("Files",systemImage:"folder"){filesHost=item}}
+        #endif
+        if CSSearchableIndex.isIndexingAvailable() {
+            let listing = SearchListing(item)
+            Toggle(isOn:Binding(get:{ index.contains(listing) },set:{ enabled in
+                index.set(listing,enabled:enabled,hosts:library.hosts)
+            })) {
+                Label { Text(verbatim:"Spotlight · " + listing.title) } icon: { Image(systemName:"magnifyingglass") }
+            }.disabled(!library.loaded)
+        }
         Button("Copy address",systemImage:"doc.on.doc") { UIPasteboard.general.string = item.address.host }
         Button("Connection history",systemImage:"clock") { history = item }
         Button("Duplicate server",systemImage:"plus.square.on.square") {
@@ -570,16 +632,23 @@ struct SaveHost: View {
                         TextField("Alias",text:$host.address.label,prompt:Text(verbatim:host.address.host))
                             .multilineTextAlignment(.trailing)
                     }
-                    LabeledContent("Folder") {
-                        TextField("Folder",text:$host.group,prompt:Text("Unfiled")).multilineTextAlignment(.trailing)
+                    HStack(spacing:8) {
+                        Text("Folder").fixedSize(horizontal:false,vertical:true).layoutPriority(1)
+                        TextField("Folder",text:$host.group,prompt:Text("Unfiled"))
+                            .labelsHidden().multilineTextAlignment(.trailing)
                             .autocorrectionDisabled()
-                        if !library.groups.isEmpty {
+                        if library.groups.contains(where:{ !$0.isEmpty }) {
                             Menu {
                                 Button("Unfiled") { host.group = "" }
                                 ForEach(library.groups.filter { !$0.isEmpty },id:\.self) { group in
                                     Button(group) { host.group = group }
                                 }
-                            } label: { Image(systemName:"chevron.down.circle") }
+                            } label: {
+                                Image(systemName:"chevron.up.chevron.down")
+                                    .font(.body.weight(.medium)).imageScale(.small)
+                                    .frame(minWidth:32,minHeight:44).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
                             .accessibilityLabel("All folders")
                         }
                     }
@@ -719,6 +788,7 @@ struct JumpPicker: View {
                 }
             }
             .navigationTitle("Jump hosts")
+            .toolbar(.visible,for:.navigationBar)
             .toolbar { EditButton().disabled(hops.isEmpty) }
             .onSubmit {}
         } label: {
@@ -833,6 +903,11 @@ struct SessionSettings: View {
                     }
                 }
             } header: { Text("Remote session") } footer: {
+                if destination.mode == .ssh && destination.hops.isEmpty && destination.policy == 0 {
+                    Label {
+                        Text("Use tmux") + Text(verbatim:" → ") + Text("Connect") + Text(verbatim:" → … → Handoff")
+                    } icon: { Image(systemName:"macbook.and.iphone") }
+                }
                 if destination.automaticTmux {
                     Text("Use a separate tmux session for each tab when available. Without tmux, a dropped SSH connection ends the shell.")
                 } else {
@@ -1069,6 +1144,67 @@ private struct NearbyServers: View {
                 if phase == .background { search.stop() }
             }
             .onDisappear { search.stop() }
+        }
+    }
+}
+
+// A dedicated protected index contains only opted-in display names and
+// opaque identifiers. Serialize replacements so a slow add cannot win
+// a race against a subsequent removal.
+@MainActor final class ServerIndex:ObservableObject {
+    private let key = "servers.spotlight"
+    private let dirty = "servers.spotlight.pending"
+    private let index = CSSearchableIndex(name:"SavedServers",protectionClass:.complete)
+    @Published private var selected:Set<String>
+    @Published private(set) var failed = false
+    private var target:[SearchListing]?
+    private var refreshing = false
+
+    init() { selected = Set(UserDefaults.standard.stringArray(forKey:"servers.spotlight") ?? []) }
+
+    func contains(_ listing:SearchListing) -> Bool { selected.contains(listing.token) }
+
+    func set(_ listing:SearchListing,enabled:Bool,hosts:[Host]) {
+        if enabled { selected.insert(listing.token) } else { selected.remove(listing.token) }
+        refresh(hosts,force:true)
+    }
+
+    func refresh(_ hosts:[Host],force:Bool = false) {
+        let defaults = UserDefaults.standard
+        guard force || !selected.isEmpty || defaults.bool(forKey:dirty) else { return }
+        let entries = hosts.map(SearchListing.init).filter(contains)
+        guard force || target != entries else { return }
+        target = entries
+        defaults.set(true,forKey:dirty)
+        selected = Set(entries.map(\.token))
+        defaults.set(selected.sorted(),forKey:key)
+        guard !refreshing else { return }
+        refreshing = true
+        Task {
+            defer { refreshing = false }
+            while let snapshot = target {
+                do {
+                    try await index.deleteAllSearchableItems()
+                    if !snapshot.isEmpty, snapshot == target {
+                        let items = snapshot.map { entry in
+                            let attributes = CSSearchableItemAttributeSet(contentType:.item)
+                            attributes.title = entry.title
+                            let item = CSSearchableItem(uniqueIdentifier:entry.id.uuidString,
+                                domainIdentifier:"servers",attributeSet:attributes)
+                            item.expirationDate = .distantFuture
+                            return item
+                        }
+                        try await index.indexSearchableItems(items)
+                    }
+                    if snapshot == target {
+                        defaults.removeObject(forKey:dirty)
+                        failed = false
+                        return
+                    }
+                } catch {
+                    if snapshot == target { failed = true; return }
+                }
+            }
         }
     }
 }

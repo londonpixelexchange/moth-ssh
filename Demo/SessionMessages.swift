@@ -70,6 +70,12 @@ enum SessionText {
         })).trimmingCharacters(in:.whitespacesAndNewlines)
     }
 
+    // A target shown for approval must not hide characters or reorder
+    // neighbouring fields. Never silently truncate a destination.
+    static func canConfirm(_ endpoint:String) -> Bool {
+        !endpoint.isEmpty && endpoint.utf8.count <= 1024 && clean(endpoint,limit:1024) == endpoint
+    }
+
     static func webLink(_ text:String) -> URL? {
         guard text.utf8.count <= 4096, clean(text,limit:4096) == text,
               let url = URL(string:text), ["http","https"].contains(url.scheme?.lowercased() ?? ""),
@@ -254,6 +260,20 @@ struct ProgramStatus {
         if records.count > 64 { records.removeFirst() }
     }
 
+    var suggestedTitle:String? {
+        guard let record = records.last(where:{ $0.state == "working" || $0.state == "blocked" }),
+              !record.title.isEmpty, record.title.unicodeScalars.count <= 48,
+              !record.title.unicodeScalars.contains(where:{ $0.properties.isBidiControl }) else { return nil }
+        let label = SessionText.clean(record.title,limit:48)
+        return label.isEmpty ? nil : label
+    }
+
+    var percent:Int? {
+        guard let current = records.last(where:{ $0.state == "working" || $0.state == "blocked" }),
+              !current.progress.isEmpty else { return nil }
+        return Int(current.progress.dropLast())
+    }
+
     var summary: String? {
         let icons = ["blocked":"?","error":"✗","working":"◷","done":"✓","idle":"○"]
         for state in ["blocked","error","working","done","idle"] {
@@ -339,5 +359,94 @@ struct LogoPresses {
         guard count == 6 else { return false }
         count = 0
         return true
+    }
+}
+
+struct RemoteCommandResult:Codable {
+    let stdout,stderr:String
+    let exitStatus:UInt32
+}
+
+/// Linux reports aggregate CPU counters since boot. Derive usage from
+/// successive samples and exclude guest counters already included in user.
+struct ServerSample {
+    static let command = #"LC_ALL=C; export LC_ALL; case "$(uname -s)" in Darwin) echo Darwin; sysctl -n hw.memsize; sysctl -n kern.boottime | awk -v now="$(date +%s)" '{print now-$4}'; vm_stat | awk 'NR==1{p=$8}/Pages free:|Pages inactive:|Pages speculative:/{n+=$NF}END{if(p>0)print p,n}'; top -l 2 -s 1 -n 0 | awk '/CPU usage:/{count++;i=$7}END{if(count==2) print i}'; df -Pk / ;; Linux) head -n 1 /proc/stat && grep -E '^(MemTotal|MemAvailable):' /proc/meminfo && cat /proc/uptime && df -Pk / ;; *) exit 1 ;; esac"#
+    private(set) var sampledCPU:Double?
+    let uptime:TimeInterval
+    let memory,available,disk,used:Int64
+    private let total,idle:UInt64
+
+    init?(_ result:RemoteCommandResult) {
+        guard result.exitStatus == 0, result.stdout.utf8.count <= 4096 else { return nil }
+        let lines = result.stdout.split(separator:"\n").map { $0.split(whereSeparator:\.isWhitespace) }
+        if lines.first?.first == "Darwin" {
+            // vm_stat counts pages. Free + inactive + speculative is an
+            // approximation of reclaimable memory, not memory pressure.
+            guard lines.count==7,lines[0].count==1,lines[1].count==1,lines[2].count==1,
+                  lines[3].count==2,lines[4].count==1,lines[6].count>=6,lines[6].last=="/",
+                  let ram=Int64(lines[1][0]),ram>0,
+                  let seconds=Double(lines[2][0]),(0...1e10).contains(seconds),
+                  let page=Int64(lines[3][0]),page>0,
+                  let pages=Int64(lines[3][1]),pages>=0,pages<=ram/page,
+                  lines[4][0].last=="%",let percent=Double(lines[4][0].dropLast()),(0...100).contains(percent)
+            else { return nil }
+            let storage=Array(lines[6].suffix(5))
+            guard let capacity=Int64(storage[0]),capacity>0,capacity<=Int64.max/1024,
+                  let remaining=Int64(storage[2]),(0...capacity).contains(remaining) else { return nil }
+            // APFS shares space between volumes. The root volume's own
+            // block count excludes most user data on current macOS.
+            disk=capacity*1024
+            used=(capacity-remaining)*1024
+            uptime=seconds
+            memory=ram
+            available=page*pages
+            total=0
+            idle=0
+            sampledCPU=1-percent/100
+            return
+        }
+        guard lines.count == 6, lines[0].first == "cpu", lines[0].count >= 9,
+              lines[1].count == 3, lines[1][0] == "MemTotal:", lines[1][2] == "kB",
+              lines[2].count == 3, lines[2][0] == "MemAvailable:", lines[2][2] == "kB",
+              lines[3].count == 2, let seconds = Double(lines[3][0]), (0...1e10).contains(seconds),
+              lines[5].count >= 6, lines[5].last == "/" else { return nil }
+        let ticks = lines[0][1...8].compactMap { UInt64($0) }
+        guard ticks.count == 8, ticks.allSatisfy({ $0 <= UInt64.max/8 }) else { return nil }
+        func size(_ value:Substring) -> Int64? {
+            guard let n = Int64(value), n >= 0, n <= Int64.max/1024 else { return nil }
+            return n*1024
+        }
+        let storage = lines[5].suffix(5)
+        guard let ram = size(lines[1][1]), ram > 0, let free = size(lines[2][1]), free <= ram,
+              let disk = size(storage[storage.startIndex]), disk > 0,
+              let used = size(storage[storage.startIndex+1]), used <= disk else { return nil }
+        uptime = seconds
+        total = ticks.reduce(0,+)
+        idle = ticks[3]+ticks[4]
+        memory = ram
+        available = free
+        self.disk = disk
+        self.used = used
+    }
+
+    func utilization(since prior:Self) -> Double? {
+        guard uptime > prior.uptime, total > prior.total, idle >= prior.idle,
+              idle-prior.idle <= total-prior.total else { return nil }
+        return 1 - Double(idle-prior.idle)/Double(total-prior.total)
+    }
+}
+
+// Permission is local to this installation and this exact displayed name.
+// Importing or renaming a server cannot opt a different label into Spotlight.
+struct SearchListing:Equatable {
+    let id:UUID
+    let title:String
+
+    init(_ host:Host) {
+        id = host.id
+        title = host.name
+    }
+    var token:String {
+        Data(SHA256.hash(data:Data((id.uuidString + "/" + title).utf8))).base64EncodedString()
     }
 }

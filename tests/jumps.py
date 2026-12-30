@@ -26,7 +26,8 @@ def server(root, i, next_port, deny, install=False, server_rekey=False):
     command = 'read line && test "$line" = route-input && printf route-output'
     if server_rekey:
         # Cross the destination's RekeyLimit before reading any client input.
-        command = "printf '%98304s' '' | tr ' ' R; " + command
+        # Keep the PTY from echoing the reply into the middle of the payload.
+        command = "stty -echo; printf '%98304s' '' | tr ' ' R; " + command
     if install:
         script = (Path(__file__).resolve().parents[1]/"src/live/install.sh").read_text()
         expected = "sh -c '" + script.replace("'", "'\\''") + "'"

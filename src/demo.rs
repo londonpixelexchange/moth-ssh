@@ -51,6 +51,45 @@ impl server::Handler for Peer {
         self.size = (cols, rows);
         s.channel_success(id)
     }
+    #[cfg(test)]
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        _: Channel<server::Msg>,
+        host: &str,
+        port: u32,
+        origin: &str,
+        origin_port: u32,
+        reply: server::ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Error> {
+        assert_eq!((host, port, origin), ("127.0.0.1", 8080, "127.0.0.1"));
+        assert!(origin_port > 0);
+        reply.accept().await;
+        Ok(())
+    }
+    #[cfg(test)]
+    async fn exec_request(
+        &mut self,
+        id: ChannelId,
+        data: &[u8],
+        s: &mut Session,
+    ) -> Result<(), Error> {
+        if data == b"reject" {
+            return s.channel_failure(id);
+        }
+        s.channel_success(id)?;
+        if data == b"oversized" {
+            s.data(id, vec![0; 65537])?;
+        } else {
+            s.data(id, b"out".to_vec())?;
+            s.extended_data(id, 1, b"warn".to_vec())?;
+        }
+        s.eof(id)?;
+        if data != b"missing" {
+            s.exit_status_request(id, 17)?;
+        }
+        s.close(id)
+    }
     async fn shell_request(&mut self, id: ChannelId, s: &mut Session) -> Result<(), Error> {
         s.channel_success(id)
     }
@@ -84,7 +123,7 @@ pub struct Demo {
     report: Arc<Mutex<Report>>,
 }
 
-async fn connect() -> Result<
+pub(super) async fn connect() -> Result<
     (
         client::Handle<Verifier>,
         Channel<client::Msg>,

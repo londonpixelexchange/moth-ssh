@@ -354,3 +354,129 @@ pub(super) async fn run(
         tokio::time::sleep(Duration::from_secs(attempts.min(5))).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn connection() -> (TcpStream, TcpStream) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let (client, peer) = tokio::join!(
+            TcpStream::connect(listener.local_addr().unwrap()),
+            listener.accept()
+        );
+        (client.unwrap(), peer.unwrap().0)
+    }
+
+    async fn pending() -> Session {
+        let mut state = Session {
+            cipher: XSalsa20Poly1305::new_from_slice(&[7; 32]).unwrap(),
+            sent: 0,
+            received: 0,
+            bytes: 0,
+            history: VecDeque::new(),
+        };
+        for byte in b"abc" {
+            state
+                .send(
+                    &mut tokio::io::sink(),
+                    1,
+                    Payload { data: vec![*byte] }.encode_to_vec(),
+                )
+                .await
+                .unwrap();
+        }
+        state
+    }
+
+    #[tokio::test]
+    async fn reconnect_replays_only_unacknowledged_frames() {
+        let mut state = pending().await;
+        let (output, mut events) = mpsc::channel(4);
+        let mut frame = vec![1, 1];
+        let payload = Payload {
+            data: b"complete".to_vec(),
+        }
+        .encode_to_vec();
+        frame.extend(
+            state
+                .cipher
+                .encrypt(&nonce(1, 1), payload.as_slice())
+                .unwrap(),
+        );
+        for (received, ack, frames) in [(0, 1, vec![frame]), (1, 3, vec![])] {
+            let (mut client, mut peer) = connection().await;
+            let server = async {
+                let cursor: Sequence = read_proto(&mut peer, 4096).await.unwrap();
+                assert_eq!(cursor.count, Some(received));
+                assert!(!cursor.reset);
+                write_proto(
+                    &mut peer,
+                    Sequence {
+                        count: Some(ack),
+                        reset: false,
+                    },
+                )
+                .await
+                .unwrap();
+                write_proto(&mut peer, History { frames }).await.unwrap();
+                read_proto::<History>(&mut peer, 4096).await.unwrap()
+            };
+            let (result, replay) = timeout(Duration::from_secs(5), async {
+                tokio::join!(state.recover(&mut client, &output), server)
+            })
+            .await
+            .unwrap();
+            assert_eq!(result, Ok(()));
+            assert_eq!(
+                replay.frames,
+                state
+                    .history
+                    .iter()
+                    .skip(ack as usize)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!((state.sent, state.received), (3, 1));
+        }
+        assert_eq!(events.try_recv().unwrap(), (1, b"complete".to_vec()));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn unavailable_history_never_replays_input() {
+        let mut state = pending().await;
+        state.bytes -= state.history.pop_front().unwrap().len();
+        let (output, mut events) = mpsc::channel(4);
+        for (count, reset) in [
+            (None, false),
+            (Some(-1), false),
+            (Some(0), false),
+            (Some(4), false),
+            (Some(1), true),
+        ] {
+            let (mut client, mut peer) = connection().await;
+            write_proto(&mut peer, Sequence { count, reset })
+                .await
+                .unwrap();
+            peer.shutdown().await.unwrap();
+            assert_eq!(
+                timeout(Duration::from_secs(5), state.recover(&mut client, &output))
+                    .await
+                    .unwrap(),
+                Err(-13)
+            );
+            drop(client);
+            let cursor: Sequence = read_proto(&mut peer, 4096).await.unwrap();
+            assert_eq!(cursor.count, Some(0));
+            assert_eq!(
+                peer.read_u8().await.unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+        }
+        assert!(events.try_recv().is_err());
+        assert_eq!((state.sent, state.received), (3, 0));
+    }
+}

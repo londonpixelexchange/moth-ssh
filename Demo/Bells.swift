@@ -19,7 +19,7 @@ struct BellCounter {
     mutating func clear() { value = 0 }
 }
 
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 import AVFAudio
 import SwiftUI
 import UserNotifications

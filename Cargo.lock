@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "moth-ssh"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "blake2 0.10.6",
  "crypto_secretbox",
@@ -1065,6 +1065,7 @@ dependencies = [
  "russh",
  "socket2",
  "tokio",
+ "vt100",
  "zeroize",
 ]
 

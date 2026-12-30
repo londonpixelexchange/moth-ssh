@@ -2,6 +2,22 @@ import Foundation
 
 @main enum KeyboardTests {
     @MainActor static func checkHistoryAndFiles() throws {
+        let symbols=Board.symbolsAfter("#+=",showing:false)
+        precondition(symbols && !Board.symbolsAfter("abc",showing:symbols))
+        for key in ["/","_","$","!","1","£","~","|","+"] {
+            precondition(!Board.symbolsAfter(key,showing:symbols))
+        }
+        for key in ["ctrl","alt","⇧","⌫","←","→","↑","↓","esc","tab","space","return"] {
+            precondition(Board.symbolsAfter(key,showing:symbols))
+            precondition(!Board.symbolsAfter(key,showing:false))
+        }
+        var shortWindow = Board.everyday()
+        precondition(!shortWindow.compactKeys(paneHeight:550))
+        shortWindow.functionRow = true
+        shortWindow.navigationRow = true
+        precondition(shortWindow.compactKeys(paneHeight:550))
+        precondition(!shortWindow.compactKeys(paneHeight:720))
+        precondition(shortWindow.compactKeys(paneHeight:380))
         var history = KeyboardHistory()
         let start = Board.everyday()
         var draft = start
@@ -118,6 +134,22 @@ import Foundation
 
     static func checkEditCycles() throws {
         var draft = Board.everyday()
+        let symbols=Board.symbolsAfter("#+=",showing:false)
+        precondition(symbols && !Board.symbolsAfter("abc",showing:symbols))
+        for key in ["/","_","$","!","1","£","~","|","+"] {
+            precondition(!Board.symbolsAfter(key,showing:symbols))
+        }
+        for key in ["ctrl","alt","⇧","⌫","←","→","↑","↓","esc","tab","space","return"] {
+            precondition(Board.symbolsAfter(key,showing:symbols))
+            precondition(!Board.symbolsAfter(key,showing:false))
+        }
+        var shortWindow = Board.everyday()
+        precondition(!shortWindow.compactKeys(paneHeight:550))
+        shortWindow.functionRow = true
+        shortWindow.navigationRow = true
+        precondition(shortWindow.compactKeys(paneHeight:550))
+        precondition(!shortWindow.compactKeys(paneHeight:720))
+        precondition(shortWindow.compactKeys(paneHeight:380))
         var history = KeyboardHistory()
         var states = [draft]
         func edit(_ update:(inout Board) -> Void) {
@@ -844,6 +876,16 @@ import Foundation
             precondition(updated.weights(row,row:2,symbols:true)[0] == 1.6)
         }
         precondition(updated.macros?[0].bytes == Array("git status".utf8))
+        var template = KeyMacro(name:"Example",text:"echo {{word}} {{word}} {{count}}",enter:true)
+        precondition(template.bytes == Array((template.text+"\r").utf8))
+        template.prompts = true
+        precondition(template.bytes.isEmpty && template.variables == ["word","count"])
+        precondition(template.filling(["word":"abc"]) == nil)
+        precondition(template.filling(["word":"a\nb","count":"3"]) == nil)
+        precondition(template.filling(["word":"\u{1b}","count":"3"]) == nil)
+        precondition(template.filling(["word":String(repeating:"界",count:1024),"count":"3"]) == nil)
+        let resolved = template.filling(["word":"界{{count}}","count":"3"])
+        precondition(resolved?.bytes == Array("echo 界{{count}} 界{{count}} 3\r".utf8))
         precondition(KeyMacro(name:"Test",text:"echo £",enter:true).bytes == Array("echo £\r".utf8))
         precondition(!KeyMacro(name:"Test",text:"line\nline").valid)
         precondition(!KeyMacro(name:"Test",text:"\u{1b}").valid)
@@ -947,7 +989,7 @@ import Foundation
             board.widths = ["2.0":3,"3.1":0.8,"5.3":0,"4.1":Double.infinity]
             for split in [false,true] {
                 board.split = split
-                for width in [312.0,367,394,579,580,600,610,736,844,1024,1366] {
+                for width in [312.0,367,374,394,458,579,580,600,610,736,844,943,1024,1366] {
                     for symbols in [false,true] {
                         for shift in [false,true] {
                             let rows = board.rows(symbols:symbols,shift:shift)

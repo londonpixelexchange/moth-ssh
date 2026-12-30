@@ -34,7 +34,13 @@ def project():
         "Demo/Privacy.txt", "DISTRIBUTION.md", "scripts/archive.sh", "scripts/source-package.py",
         "tests/locked-sources.py", "tests/native-stamp.py", "tests/terminal-security.sh",
         "tests/TerminalViewSecurityTests.swift", "tests/ScrollbackProfile.swift",
-        "tests/scrollback-profile.sh",
+        "tests/scrollback-profile.sh", "tests/RendererProfile.swift",
+        "tests/RemoteFileTests.swift", "tests/FilesProviderTests.swift",
+        "Demo/Files/Account.swift", "Demo/Files/Provider.swift", "Demo/Files/Info.plist",
+        "Demo/Files/Shared.entitlements",
+        "Demo/CommandClock.swift", "Demo/RemoteFiles.swift", "Demo/SessionShortcuts.swift",
+        "Demo/Widgets/Info.plist", "Demo/Widgets/Widgets.swift",
+        "src/live/command.rs", "src/live/forwarding.rs", "src/live/sftp.rs",
     ))
     for name in sorted(mobile):
         if name.parts[0] not in {"Demo", "include", "src", "tests", "swift", "scripts"} and str(name) not in {
@@ -49,12 +55,13 @@ def project():
                      "Moth/Resources/Fonts/Nerd-Fonts-Licences")
     shared.update(Path(p) for p in (
         "LICENSE", "NOTICE", "TRADEMARKS", "FONT-PERMISSION", "THIRD-PARTY-NOTICES",
+        "Vendor/SwiftTerm/Sources/SwiftTerm/iOS/MetalFrameCapture.swift",
         "Moth/Configuration.swift", "Vendor/SwiftTerm/Package.swift", "Vendor/SwiftTerm/LICENSE",
         "Moth/Resources/Fonts/Wumpus-Licence.txt", "Moth/Resources/Fonts/MothNerdSymbolsMono-Regular.ttf",
     ))
     for face in ("Regular", "Bold", "Italic", "BoldItalic"):
         shared.add(Path(f"Moth/Resources/Fonts/WumpusMonoPro-{face}.ttf"))
-    for test in ("TerminalTestHarness", "TerminalPrivacyTests", "HistoryTests", "MothSearchTests", "MothAlternateHistoryTests",
+    for test in ("TerminalTestHarness", "TerminalPrivacyTests", "HistoryTests", "SelectionTests", "MothSearchTests", "MothAlternateHistoryTests",
                  "DecrqssLimitTests", "ImageAndKittySecurityTests", "ReflowNarrowerBoundsTests",
                  "UntrustedInputLimitsTests"):
         shared.add(Path(f"Vendor/SwiftTerm/Tests/SwiftTermTests/{test}.swift"))

@@ -2,9 +2,11 @@
 
 Native iPhone and iPad terminal prototype. The Moth scheme uses the adjacent
 moth-app checkout for the SwiftTerm package, Wumpus Mono Pro faces and Nerd
-Font symbols. Use Moth 0.41.0 or later for SwiftTerm terminal query filtering
-and counters. Remote sessions accept direct Kitty graphics data and disallow regular
-files, temporary files and local shared memory as image sources.
+Font symbols. This development version requires the matching SwiftTerm sources
+with terminal query filtering and counters, UIKit Metal capture, local input
+routing and command history support. Remote sessions accept direct Kitty
+graphics data and disallow regular files, temporary files and local shared
+memory as image sources.
 The app connects directly to an SSH server and requests an
 interactive xterm-256color PTY. Use trusted test environments during development.
 
@@ -80,8 +82,13 @@ Select a protocol in Quick Connect or the server editor.
 Tap the session title to name the current tab. A name overrides the shell title
 (OSC 0/2). Clear the name and disable Terminal title to show the connection
 name instead. The panel shows the remote endpoint, reported directory (OSC 7),
-program status (OSC 7501) and up to 30 recent commands with their exit codes
-when the shell emits OSC 133. These details are supplied by the remote program.
+program status (OSC 7501) and a searchable Command History when the shell
+emits OSC 133. Search command text, the reported directory and the first
+64 KiB of retained output for each command. Tap an entry for timing,
+output and exit status. Elapsed time is measured by the client.
+The list holds up to 1,000 commands. Output comes from scrollback and can
+expire sooner. Enable Command finished for a one-time local notification
+when the shell reports completion. The alert omits the command and host. These details are supplied by the remote program.
 The directory is display-only. Moth does not install shell hooks.
 
 Tap a plain web address or an OSC 8 link to review its destination before
@@ -97,6 +104,204 @@ permissions start off and can be enabled from the session title panel.
 
 Verified SSH routes remember these choices by account, endpoint and host
 fingerprints. Other connections use temporary permission scopes.
+
+### Working with several sessions
+
+With a hardware keyboard, use these shortcuts while a terminal has focus.
+
+| Keys | Action |
+| --- | --- |
+| ⌘K | Open the command palette. Use ↑ and ↓ to select, Return to run, or Escape or ⌘. to dismiss. |
+| ⌘T / ⌘W | Open a new session / disconnect the focused session immediately |
+| ⌘1 through ⌘6 | Select a tab by its position |
+| ⌃Tab / ⌃⇧Tab | Cycle forwards / backwards through tabs |
+| ⇧⌘] / ⇧⌘[ | Next / previous tab |
+| ⌘D | Toggle split view in a wide window |
+| ⇧⌘D | Split below or change the direction of an existing split |
+| ⌘[ / ⌘] | Focus the first / second pane |
+| ⌥⌘← / ⌥⌘→ or ⌥⌘↑ / ⌥⌘↓ | Focus a pane along the split axis |
+| ⌥⇧⌘← / ⌥⇧⌘→ | Move the focused tab one place left / right |
+| ⌃⌘[ / ⌃⌘] | Move the divider along the split axis |
+| ⌃⌘0 | Give both panes equal space |
+| ⌘F / ⇧⌘F | Search this terminal / all open tabs |
+
+Double-tap a path, URL or IP address to select
+it. Triple-tap to select a command block in a shell with prompt markers.
+
+In a wide window on iPad or an unfolded iPhone Duo, tap the split button
+beside the tab strip. Pick a direction and choose a saved server,
+Quick Connect or an open tab. Long-press a paired tab and choose
+Move left, Move right, Move to top or Move to bottom to reposition it.
+Drag the active terminal title back to the tab bar or tap the diagonal
+arrows to return to separate tabs. Both sessions stay open.
+
+Folding the phone shows the active session. Unfolding restores the split if both tabs are still open.
+Drag a tab onto another tab to reorder the strip. Drag a tab into the
+terminal to split it, or onto an existing pane to replace it. To swap
+sides, drag the active pane’s title onto the other pane. Drag the centre
+grip to resize, or double-tap to divide the space equally. VoiceOver
+can adjust the grip in five percentage point steps. Each terminal keeps
+at least 320 points of width. Narrow windows keep the saved proportion
+for when there is room again.
+Tap the other pane to give it the keyboard. Use ⌃⌘S for the server sidebar.
+Choose New window on supported iPads to work in another window, which
+iPadOS can move to an external display.
+
+To save a layout, start with tabs connected to saved servers. Open Workspace
+from the session menu, name the layout and tap Save. Reopen it from the
+gear menu on Servers or from Shortcuts. Matching tabs stay connected.
+Other tabs reopen for sign-in with the saved server’s current settings and
+skip its initial command. The six-tab limit applies to each window.
+Only the first window uses automatic tab restoration. Named workspaces
+are available in every window and stay on this device. Hold a workspace
+and choose Edit to change its name, servers, tab order, focused tab or
+split. Existing Shortcuts keep the same workspace reference. Choose New
+window on systems that support multiple windows to open it separately.
+
+Broadcast input sends keystrokes to several sessions. Check the accounts
+and hosts before confirming. Red outlines mark the targets. Use Stop before
+entering a password or other private text. Changing tabs, backgrounding the
+app or losing a target stops the broadcast. Clipboard pastes go only to the
+focused terminal.
+
+### SSH tools
+
+In Connection details, choose Get Server Status on a Linux or macOS SSH session.
+Review the displayed command before starting. Moth reads CPU counters,
+available memory, uptime and root filesystem usage every five seconds.
+Linux CPU usage appears after two samples. On macOS, Moth reads a
+one-second CPU sample, estimates available memory from free, inactive
+and speculative pages and includes shared APFS storage in disk usage.
+Stop sampling or leave the screen to end updates.
+
+Port forwarding connects a local port on 127.0.0.1 to a port on 127.0.0.1
+at the final SSH server. Enter the server port. Leave the local port
+automatic or specify a free port from 1024 to 65535. Confirm the account
+and both endpoints. Copy address copies the local address and port.
+Counters show connected clients and bytes crossing the local socket.
+Use the assigned local port in a client on this device. Other apps on the
+same device can access that listener. Stop the tunnel when finished.
+Each SSH tab supports up to four tunnels and each tunnel accepts up to
+eight simultaneous clients. Closing the connection stops its tunnels.
+iOS suspension may interrupt forwarding.
+
+### Remote files
+
+Open SFTP in a connected SSH tab to browse the server. Start in the
+account’s home directory, or use the drive button to visit the root.
+Tap a file to export through Files. Hold it and choose Save for a local
+copy in the Moth folder in Files. Use the checklist button to save up to
+32 files from one directory there. A failed batch stops at the first error
+and leaves the remaining files selected. Search the current directory by name,
+check sizes and modification dates, or use New folder to create a directory.
+Select up to 32 files for upload and review their names and destination.
+Transfers run in order and stop at the first error. Completed files remain.
+Moth requests owner-only permissions and refuses to overwrite an existing
+name. On servers advertising the OpenSSH hard-link extension, Moth writes
+to a temporary sibling and links it to the final name only after a successful
+close. An interruption can leave a hidden .part file. Without the extension,
+an interrupted upload can leave a partial file under its final name.
+
+The browser supports SFTP v3, regular files up to 8 MiB and directories
+with up to 4,096 entries. It skips symbolic links and names it cannot
+display safely. Transfers use the active connection. If the server gives
+a file size, Moth checks the download against it before exporting. Retry
+after the remote file stops changing if the sizes differ. An exported
+copy in Files is independent of the remote file.
+
+Transfer File in Shortcuts uses the same limits and requires confirmation
+on an active SSH connection. Set the remote path to the full destination
+filename. Supply a file in Upload to send it, or leave Upload empty to
+download. The action returns the transferred file.
+
+### Other devices
+
+- Add the Favourites widget to the Home Screen or Lock Screen. Enter a
+  favourite’s exact display name in the widget configuration to open its
+  tab or sign-in form. An empty name opens the Favourites list. The medium
+  Home Screen widget accepts two more favourite names for separate shortcuts.
+  Choose a terminal theme for each Home Screen widget in Edit Widget.
+  The widget has no access to the host database.
+- While a shell command marked with OSC 133 is running, choose Track in Live Activity
+  in the session menu to start a Live Activity. Programs reporting a
+  percentage with OSC 9;4 also work without shell integration. In that
+  case the timer starts at the first report and disappears when progress
+  clears or times out, without claiming an exit status.
+  The Lock Screen uses the session theme from the start of the timer.
+  OSC 9;4 and OSC 7501 can supply a percentage alongside the timer.
+  A nonzero exit status appears when the command finishes. The activity
+  uses a generic title by default. To name it, open Terminal title before
+  tracking. Type a name or tap an OSC 7501 title suggestion, then enable
+  Track in Live Activity there. The chosen name can appear on the Lock
+  Screen and stays fixed for that activity. Moth never uses the shell
+  command as the title automatically. Disconnecting ends the activity.
+  Moth shows one Live Activity. The elapsed timer continues on the Lock
+  Screen, but iOS can suspend the session and delay progress or completion.
+  After 90 seconds without a background update, the card hides the
+  percentage until Moth receives fresh progress or returns to the foreground.
+
+  To suggest “Build” from a tracked shell command, send the UTF-8 title
+  encoded as Base64. This example also reports 25 percent progress.
+
+  ```sh
+  printf '\033]7501;id=build:state=working:title=QnVpbGQ=:progress=25\007'
+  ```
+
+  The suggestion alone never starts an activity or publishes the title.
+- For a direct SSH connection using Automatic security and a persistent
+  tmux session, enable Handoff in Connection details. The Mac confirms the
+  target and uses system OpenSSH with its own credentials and host trust.
+  Handoff requires matching developer teams. Returning to the mobile app
+  requires one matching saved connection. Sign in to reattach.
+
+### Sessions and panes
+
+Tap a connected server to return to it. Choose Open in new tab on its
+card to start another session. On wide screens, use New session in the
+sidebar to choose a tab or a split on any side. The Split menu can also
+place an existing tab. Drag the divider to resize, swap the panes or switch
+between stacked and side-by-side views without reconnecting.
+
+### SFTP in Files
+
+Connect to a saved direct SSH server and save its host key first. Choose
+Files in the server menu. For a biometric terminal key, choose
+Use terminal SSH key for Files. Tap Open in Files. For a biometric login,
+authenticate in Moth before it switches to Files.
+The extension uses the key to establish a read-only SFTP connection
+over a pinned SSH transport. The session expires after five minutes
+or earlier if the extension stops. Return to Moth to unlock again.
+Alternatively, choose a Keychain-only key accepted by the server or use
+a password if the server permits it.
+Files stores password and Keychain-only logins in the device Keychain. Changing the Files
+login tests the new credential before replacing the previous one and
+leaves the terminal login unchanged.
+In Files, use Browse → Edit to enable Moth SSH under Locations.
+Browse the location to download visible files up to 8 MiB.
+Remote access is read-only. Use Refresh in Files for a fresh listing.
+Remove from Files revokes access on this device. Copies saved elsewhere
+remain available. Files opens its own SFTP session. Passphrase-protected
+keys and jump hosts require the in-app browser. Files may retain downloaded content after the session expires.
+
+### Encrypted exchange
+
+In Backup & restore, enter and confirm a passphrase and leave Include
+private keys off. Choose iCloud Drive and select a folder in Files.
+The first device creates Moth.mothsync. On the next device, choose the
+same folder with the same passphrase, review the contents and confirm
+the merge. Expand Import to check the new servers, folders, workspaces and keyboards.
+For automatic updates, turn on Automatic during setup on each device.
+Moth checks the chosen folder on return and every 30 seconds while active.
+The passphrase is stored in this device’s Keychain. Conflicting changes,
+changes to existing connection details and missing required keys pause sync.
+Use Retry sync after resolving a problem, or stop sync and review a manual
+exchange. Stopping removes the saved passphrase and local sync baseline.
+The encrypted file remains in the chosen folder.
+
+Manual exchange is an additive merge. Existing servers, workspaces and keyboards are
+kept. Deletions do not propagate. Install any missing keys separately.
+If the file changes during review, reopen it before trying again.
+Local imports may have succeeded even if the final file write failed.
 
 ### Terminal fingerprint resistance
 
@@ -172,7 +377,7 @@ Discover Servers remembers up to 20 successful direct Quick Connect endpoints
 to remove these entries. Saved servers keep separate connection histories. A network recovery
 within a session does not add another login. Saved hosts use an
 iOS protected file. No credential or terminal history is saved to that file.
-No iCloud synchronisation or background connection guarantee is provided.
+Automatic exchange through iCloud Drive is off by default. Background connections can be suspended.
 
 On Servers, choose + → New folder to create an empty folder. Use the folder’s
 + to add a server, or drag a server onto its heading. Tap the heading to fold
@@ -247,6 +452,24 @@ Any saved initial command runs after sign-in.
 Only the host identifier is used for routing. Export the icon to Files to
 reuse it when adding the shortcut. New SSH Connection opens a fresh tab.
 
+- Get Server Status in Shortcuts returns whether a direct TCP connection
+  succeeds within five seconds. It checks the bootstrap port for Mosh and
+  Eternal Terminal. It does not authenticate or probe jump-only destinations.
+- Open Workspace restores a named layout.
+- Run Saved Macro previews the target and expanded text in the active tab.
+  Enable Variables in the macro editor to prompt for fields like
+  `{{project}}`. Values are inserted literally without shell quoting.
+- Run SSH Command requires a live SSH connection to the selected saved
+  server. Review the account and command before sending. A separate SSH
+  channel returns JSON with `stdout`, `stderr` and `exitStatus`. It accepts
+  one line up to 4,096 UTF-8 bytes. Combined output is limited to 64 KiB.
+  A timeout or cancellation does not guarantee the remote process has exited.
+
+To find a server in Spotlight, turn on Spotlight in that server’s menu.
+Only the displayed name is indexed, which may be the hostname if there is
+no alias. Selecting a result opens the server list for you to choose a
+connection. Changing the displayed name requires opting in again.
+
 Appearance & input includes a live cursor preview, shapes, animation timing
 and solid or gradient colours. Open Keyboards to duplicate profiles, swap
 keys and customise layout, shortcuts and keycaps. Preview input stays local.
@@ -315,8 +538,10 @@ file in Files. Keep the passphrase separately. Moth cannot recover it.
 
 Backups contain servers, jump routes, host key pins, initial commands,
 folders and their collapsed state, favourites, badge images, keyboard
-profiles and macros, key names and fingerprints, and display and input
-preferences. Treat commands and macros as sensitive. Connection passwords,
+profiles and macros, named workspaces, key names and fingerprints, and
+display and input preferences. Workspace backups preserve tab order,
+the focused tab, pane positions and split width. Layouts referencing a
+deleted server are omitted. Restoring a workspace does not open it. Treat commands and macros as sensitive. Connection passwords,
 key passphrases, recent connections, location history, scrollback contents,
 open tabs and permission grants are excluded.
 
@@ -519,7 +744,9 @@ and compare the result with a fresh scan. These workloads report elapsed
 time, longest search slice and changes in peak resident memory. A separate
 workload interleaves six terminals with plain, coloured and wide text.
 It closes a middle session, checks the surviving histories and measures
-heap usage after closing all six. All measurements are simulator results.
+heap usage after closing all six. A command history workload runs 10,000
+commands, checks the latest 1,000 outputs and tests scrollback eviction.
+All measurements are simulator results.
 
 To check the native Mosh client in the app, use CMake 3.31, a local
 `mosh-server`, a fresh scratch directory and a disposable booted simulator.
@@ -567,3 +794,35 @@ Moth SSH is free software under the [GNU GPL version 3 or later](LICENSE).
 It comes without warranty. An [additional permission](APP-STORE-EXCEPTION.md)
 covers distribution through app stores and beta services for the code
 identified there. Third-party components and assets retain their own terms.
+
+## Additional simulator checks
+
+On an iPhone Duo simulator, use the loopback shell above. Run
+`echo $$; stty size` with the keyboard visible, fold the device in Device
+Hub, and repeat the command. Unfold and repeat again. The PID should stay
+the same, the column count should change, and the original grid should
+return. With a second tab open, split the window and focus the shell.
+Fold and unfold again. Check the shell keeps focus, the other tab returns
+alongside it, and keys reach only the focused pane.
+
+With a disposable simulator running the Debug build, run
+`python3 -B tests/simulator.py "$UDID" --session-tools` for an SSH
+command, SFTP transfer and loopback tunnel cancellation test. This uses
+temporary OpenSSH keys and a single loopback connection.
+
+On a disposable full-width iPad simulator with a fresh Debug app, run
+`python3 -B tests/simulator.py "$UDID" --panes` to check two loopback
+SSH connections. Each shell records input and terminal size while the
+app resizes, swaps and reorders panes, then returns them to tabs.
+
+With MOTH_SCRATCH set to an empty directory, use
+`bash tests/scrollback-profile.sh "$UDID" --renderer` to compare offscreen
+Core Graphics and Metal image capture on the same terminal workloads.
+Launch a development build with `-MetalTerminal` to try Metal on screen.
+Core Graphics remains the default and handles dragging, deceleration and
+fallback if Metal is unavailable. Offscreen timings include readback.
+Compare glyphs, scrolling and energy on physical iPhone and iPad hardware
+before changing the default.
+The report gives median and 95th-percentile times in microseconds after
+five warm-up frames. Image capture includes readback. Always measure
+scrolling, visual quality and power separately on real devices.
